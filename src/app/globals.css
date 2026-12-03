@@ -1,0 +1,357 @@
+:root {
+  --wine: #420d20;
+  --deep: #23070e;
+  --black: #100e0f;
+  --gold: #dbb767;
+  --gold-hover: #e9cb8d;
+  --red: #bf263d;
+  --cream: #f2eee5;
+  --cream-card: #e8e1d4;
+  --ink: #252020;
+  --ink-muted: #5e5453;
+  --muted: #cbb9bf;
+  --border-dark: rgba(255, 255, 255, 0.14);
+  --border-gold: rgba(219, 183, 103, 0.36);
+  --border-light: rgba(66, 13, 32, 0.16);
+  --ok: #1f7a4c;
+  --ok-bg: #e7f6ee;
+  --warn: #9a5b08;
+  --warn-bg: #fff5e3;
+  --danger: #bf263d;
+  --danger-bg: #fdecef;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --display: var(--font-display), "Barlow Condensed", "Arial Narrow", Impact, sans-serif;
+  --body: var(--font-body), "DM Sans", Arial, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 96px;
+  overflow-x: clip;
+}
+
+body {
+  margin: 0;
+  overflow-x: clip;
+  background: var(--deep);
+  color: var(--cream);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: inherit;
+  text-decoration: none;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  cursor: pointer;
+  color: inherit;
+}
+
+button,
+a {
+  -webkit-tap-highlight-color: transparent;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 3px solid var(--red);
+  outline-offset: 4px;
+}
+
+img {
+  display: block;
+  max-width: 100%;
+}
+
+h1,
+h2,
+h3,
+h4,
+p {
+  margin-top: 0;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--display);
+  line-height: 1;
+  font-weight: 700;
+}
+
+.skip {
+  position: fixed;
+  top: -80px;
+  left: 16px;
+  z-index: 100;
+  padding: 10px 14px;
+  background: var(--gold);
+  color: var(--black);
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.skip:focus {
+  top: 12px;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.eyebrow {
+  font: 700 10px/1.5 var(--body);
+  letter-spacing: 2px;
+  text-transform: uppercase;
+  margin-bottom: 16px;
+}
+
+.eyebrow-gold {
+  color: var(--gold);
+}
+
+.eyebrow-wine {
+  color: var(--wine);
+}
+
+.container {
+  width: min(1240px, 100%);
+  margin: 0 auto;
+  padding-inline: 5.2%;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  border: 0;
+  min-height: 48px;
+  padding: 12px 22px;
+  font-weight: 700;
+  font-size: 13px;
+  letter-spacing: 0.3px;
+  transition: background-color 160ms var(--ease-out), transform 140ms var(--ease-out), border-color 160ms var(--ease-out);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.btn-gold {
+  background: var(--gold);
+  color: var(--deep);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-gold:hover:not(:disabled) {
+    background: var(--gold-hover);
+    transform: translateY(-1px);
+  }
+}
+
+.btn-wine {
+  background: var(--wine);
+  color: var(--cream);
+  border: 1px solid rgba(219, 183, 103, 0.35);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-wine:hover:not(:disabled) {
+    background: #57122b;
+  }
+}
+
+.btn-outline {
+  background: transparent;
+  color: var(--cream);
+  border: 1px solid var(--border-gold);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-outline:hover:not(:disabled) {
+    border-color: var(--gold);
+    background: rgba(219, 183, 103, 0.08);
+  }
+}
+
+.btn-outline-dark {
+  background: transparent;
+  color: var(--wine);
+  border: 1px solid var(--wine);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-outline-dark:hover:not(:disabled) {
+    background: rgba(66, 13, 32, 0.08);
+  }
+}
+
+.btn-danger {
+  background: var(--red);
+  color: var(--cream);
+}
+
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  border: 1px solid transparent;
+}
+
+.badge-gold {
+  background: rgba(219, 183, 103, 0.14);
+  color: var(--gold);
+  border-color: rgba(219, 183, 103, 0.4);
+}
+
+.badge-wine {
+  background: rgba(66, 13, 32, 0.12);
+  color: var(--wine);
+  border-color: rgba(66, 13, 32, 0.25);
+}
+
+.badge-ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+  border-color: rgba(31, 122, 76, 0.35);
+}
+
+.badge-warn {
+  background: var(--warn-bg);
+  color: var(--warn);
+  border-color: rgba(154, 91, 8, 0.35);
+}
+
+.badge-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: rgba(191, 38, 61, 0.35);
+}
+
+.surface-cream {
+  background: var(--cream);
+  color: var(--ink);
+}
+
+.surface-black {
+  background: var(--black);
+  color: var(--cream);
+}
+
+.surface-wine {
+  background: var(--wine);
+  color: var(--cream);
+}
+
+.surface-deep {
+  background: var(--deep);
+  color: var(--cream);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.field label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.field input,
+.field select,
+.field textarea {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid rgba(219, 183, 103, 0.35);
+  background: rgba(16, 14, 15, 0.65);
+  color: var(--cream);
+}
+
+.surface-cream .field input,
+.surface-cream .field select,
+.surface-cream .field textarea {
+  border-color: rgba(66, 13, 32, 0.28);
+  background: #ffffff;
+  color: var(--ink);
+}
+
+.field-error {
+  color: var(--red);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.alert {
+  padding: 14px 16px;
+  border: 1px solid var(--border-gold);
+  background: rgba(219, 183, 103, 0.08);
+  font-size: 13px;
+}
+
+.alert-error {
+  border-color: var(--red);
+  background: rgba(191, 38, 61, 0.14);
+  color: #ffdce2;
+}
+
+.surface-cream .alert-error {
+  background: var(--danger-bg);
+  color: #7c1322;
+}
+
+.alert-ok {
+  border-color: var(--ok);
+  background: rgba(31, 122, 76, 0.16);
+  color: #d6f5e4;
+}
+
+.surface-cream .alert-ok {
+  background: var(--ok-bg);
+  color: #145332;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *:before,
+  *:after {
+    transition: none !important;
+    animation: none !important;
+  }
+}

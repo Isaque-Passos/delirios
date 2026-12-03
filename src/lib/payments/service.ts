@@ -1,0 +1,851 @@
+import {
+  InventoryMovementType,
+  OrderStatus,
+  OrderType,
+  PaymentAttemptStatus,
+  PaymentProvider,
+  ReservationStatus,
+  TicketStatus,
+  WebhookStatus,
+} from "@prisma/client";
+import {
+  lockEventRow,
+  lockOrderRow,
+  lockProductVariantRows,
+  lockTicketLotRows,
+  prisma,
+  type DbTx,
+} from "@/lib/db/prisma";
+import { getEnv } from "@/lib/env";
+import { recordAuditLog } from "@/lib/audit/audit";
+import { generateOpaqueToken } from "@/lib/auth/session";
+import { generateReadableCode } from "@/lib/codes";
+import { formatCentsBRL } from "@/lib/format";
+import { sendTransactionalEmail } from "@/lib/email/mailer";
+import {
+  PixGatewayAmbiguousError,
+  resolvePixPaymentGateway,
+  verifyMercadoPagoSignature,
+  type CreatePixPaymentResult,
+  type FetchedPixPayment,
+} from "@/lib/payments/provider";
+
+export class PaymentDomainError extends Error {
+  status: number;
+  constructor(message: string, status = 400) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const IN_FLIGHT_RETRY_COOLDOWN_MS = 15_000;
+
+function isAmbiguousGatewayFailure(err: unknown): boolean {
+  if (err instanceof PixGatewayAmbiguousError) return true;
+  if (!(err instanceof Error)) return false;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
+  return /timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|50[0-4]/i.test(
+    err.message
+  );
+}
+
+/**
+ * Libera todas as reservas vencidas (PENDING_PAYMENT com reservationExpiresAt <= agora).
+ * Usa bloqueio de linhas em ordem determinística para evitar race condition com pagamentos concorrentes.
+ */
+export async function releaseExpiredReservations(now = new Date()): Promise<number> {
+  const expiredOrders = await prisma.order.findMany({
+    where: {
+      status: OrderStatus.PENDING_PAYMENT,
+      reservationExpiresAt: { lte: now },
+    },
+    select: { id: true },
+    take: 50,
+  });
+
+  let releasedCount = 0;
+  for (const row of expiredOrders) {
+    const didRelease = await releaseOrderReservationById(
+      row.id,
+      ReservationStatus.EXPIRED,
+      OrderStatus.EXPIRED,
+      now
+    );
+    if (didRelease) releasedCount += 1;
+  }
+  return releasedCount;
+}
+
+export async function releaseOrderReservationById(
+  orderId: string,
+  reservationTargetStatus: ReservationStatus,
+  orderTargetStatus: OrderStatus,
+  now = new Date()
+): Promise<boolean> {
+  return prisma.$transaction(async (tx) => {
+    await lockOrderRow(tx, orderId);
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      include: {
+        reservations: { where: { status: ReservationStatus.ACTIVE } },
+      },
+    });
+
+    if (!order || order.status !== OrderStatus.PENDING_PAYMENT) {
+      return false;
+    }
+
+    if (
+      orderTargetStatus === OrderStatus.EXPIRED &&
+      order.reservationExpiresAt &&
+      order.reservationExpiresAt > now
+    ) {
+      return false;
+    }
+
+    await releaseActiveReservationsTx(tx, order.id, order.reservations, reservationTargetStatus, now);
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: orderTargetStatus,
+        cancelledAt: orderTargetStatus === OrderStatus.CANCELLED ? now : order.cancelledAt,
+      },
+    });
+
+    await tx.paymentAttempt.updateMany({
+      where: { orderId: order.id, status: PaymentAttemptStatus.PENDING },
+      data: {
+        status:
+          orderTargetStatus === OrderStatus.EXPIRED
+            ? PaymentAttemptStatus.EXPIRED
+            : PaymentAttemptStatus.CANCELLED,
+      },
+    });
+
+    return true;
+  });
+}
+
+async function releaseActiveReservationsTx(
+  tx: DbTx,
+  orderId: string,
+  reservations: Array<{ id: string; ticketLotId: string | null; variantId: string | null; quantity: number }>,
+  targetStatus: ReservationStatus,
+  now: Date
+) {
+  const lotIds = reservations.map((r) => r.ticketLotId).filter((id): id is string => Boolean(id));
+  const variantIds = reservations.map((r) => r.variantId).filter((id): id is string => Boolean(id));
+
+  if (lotIds.length > 0) {
+    await lockTicketLotRows(tx, lotIds);
+  }
+  if (variantIds.length > 0) {
+    await lockProductVariantRows(tx, variantIds);
+  }
+
+  for (const res of reservations) {
+    if (res.ticketLotId) {
+      await tx.ticketLot.update({
+        where: { id: res.ticketLotId },
+        data: { quantityReserved: { decrement: res.quantity } },
+      });
+    }
+    if (res.variantId) {
+      await tx.productVariant.update({
+        where: { id: res.variantId },
+        data: {
+          stockReserved: { decrement: res.quantity },
+          stockAvailable: { increment: res.quantity },
+        },
+      });
+      await tx.inventoryMovement.create({
+        data: {
+          variantId: res.variantId,
+          orderId,
+          type: InventoryMovementType.RESERVE_RELEASE,
+          quantityDeltaAvailable: res.quantity,
+          quantityDeltaReserved: -res.quantity,
+          reason:
+            targetStatus === ReservationStatus.EXPIRED
+              ? "Liberação automática por expiração do prazo Pix"
+              : "Liberação por cancelamento do pedido",
+        },
+      });
+    }
+
+    await tx.inventoryReservation.update({
+      where: { id: res.id },
+      data: { status: targetStatus, releasedAt: now },
+    });
+  }
+}
+
+/**
+ * Cria ou reaproveita uma cobrança Pix ativa para o pedido.
+ * Em caso de timeout/falha ambígua na criação, mantém e reutiliza o MESMO slot e a MESMA
+ * X-Idempotency-Key (e consulta previamente o provedor por external_reference) para jamais
+ * gerar uma segunda cobrança no provedor.
+ */
+export async function createOrReusePixPaymentForOrder(orderId: string, requestingUserId?: string | null) {
+  await releaseExpiredReservations();
+  const env = getEnv();
+  const gateway = resolvePixPaymentGateway();
+
+  const prep = await prisma.$transaction(async (tx) => {
+    await lockOrderRow(tx, orderId);
+    const order = await tx.order.findUnique({
+      where: { id: orderId },
+      include: {
+        paymentAttempts: { orderBy: { createdAt: "desc" } },
+        items: true,
+      },
+    });
+
+    if (!order) {
+      throw new PaymentDomainError("Pedido não encontrado.", 404);
+    }
+
+    if (requestingUserId && order.userId !== requestingUserId) {
+      throw new PaymentDomainError("Acesso negado a este pedido.", 403);
+    }
+
+    if (order.status === OrderStatus.PAID) {
+      throw new PaymentDomainError("Este pedido já foi pago.", 409);
+    }
+
+    if (order.status !== OrderStatus.PENDING_PAYMENT) {
+      throw new PaymentDomainError("Não é possível gerar cobrança Pix para pedido expirado ou cancelado.", 409);
+    }
+
+    const now = new Date();
+    if (order.reservationExpiresAt && order.reservationExpiresAt <= now) {
+      throw new PaymentDomainError("O prazo da reserva deste pedido expirou.", 409);
+    }
+
+    const activeAttempt = order.paymentAttempts.find(
+      (attempt) =>
+        attempt.status === PaymentAttemptStatus.PENDING &&
+        attempt.amountCents === order.totalCents &&
+        (!attempt.expiresAt || attempt.expiresAt > now) &&
+        Boolean(attempt.pixQrCode)
+    );
+
+    if (activeAttempt) {
+      return { reused: true as const, isRecoveryRetry: false, attempt: activeAttempt, order };
+    }
+
+    // Verifica se há tentativa em andamento ou em erro/timeout recuperável para REUTILIZAR o mesmo slot e idempotencyKey
+    // Só abre um novo slot (-v2) se tentativas anteriores forem terminais (EXPIRED, CANCELLED ou REJECTED).
+    const recoverableAttempt = order.paymentAttempts.find(
+      (attempt) =>
+        attempt.amountCents === order.totalCents &&
+        (attempt.status === PaymentAttemptStatus.PENDING ||
+          attempt.status === PaymentAttemptStatus.ERROR)
+    );
+
+    if (recoverableAttempt) {
+      if (
+        recoverableAttempt.status === PaymentAttemptStatus.PENDING &&
+        !recoverableAttempt.pixQrCode &&
+        now.getTime() - recoverableAttempt.updatedAt.getTime() < IN_FLIGHT_RETRY_COOLDOWN_MS
+      ) {
+        throw new PaymentDomainError(
+          "Cobrança Pix em processamento no provedor. Aguarde alguns instantes e tente atualizar.",
+          409
+        );
+      }
+
+      const resetToPending = await tx.paymentAttempt.update({
+        where: { id: recoverableAttempt.id },
+        data: {
+          status: PaymentAttemptStatus.PENDING,
+          lastCheckedAt: now,
+        },
+      });
+
+      return {
+        reused: false as const,
+        isRecoveryRetry: true,
+        attempt: resetToPending,
+        order,
+      };
+    }
+
+    const attemptNumber = order.paymentAttempts.length + 1;
+    const idempotencyKey = `delirio-pix-${order.id}-v${attemptNumber}`;
+    const expiresAt =
+      order.reservationExpiresAt ?? new Date(Date.now() + env.reservationTtlMinutes * 60_000);
+
+    const createdAttempt = await tx.paymentAttempt.create({
+      data: {
+        orderId: order.id,
+        provider: gateway.provider,
+        idempotencyKey,
+        currency: "BRL",
+        amountCents: order.totalCents,
+        status: PaymentAttemptStatus.PENDING,
+        expiresAt,
+      },
+    });
+
+    return {
+      reused: false as const,
+      isRecoveryRetry: false,
+      attempt: createdAttempt,
+      order,
+    };
+  });
+
+  if (prep.reused) {
+    return prep.attempt;
+  }
+
+  try {
+    let gatewayResult: CreatePixPaymentResult | null = null;
+
+    if (prep.isRecoveryRetry && gateway.findPaymentByExternalReference) {
+      gatewayResult = await gateway.findPaymentByExternalReference(prep.order.id);
+    }
+
+    if (!gatewayResult) {
+      gatewayResult = await gateway.createPixPayment({
+        orderId: prep.order.id,
+        orderCode: prep.order.code,
+        amountCents: prep.order.totalCents,
+        description: `Atlética Delírio - Pedido ${prep.order.code}`,
+        payerName: prep.order.buyerNameSnapshot,
+        payerEmail: prep.order.buyerEmailSnapshot,
+        expiresAt:
+          prep.attempt.expiresAt ?? new Date(Date.now() + env.reservationTtlMinutes * 60_000),
+        idempotencyKey: prep.attempt.idempotencyKey,
+        notificationUrl: `${env.appBaseUrl}/api/payments/webhook/mercadopago`,
+      });
+    }
+
+    const updated = await prisma.paymentAttempt.update({
+      where: { id: prep.attempt.id },
+      data: {
+        provider: gatewayResult.provider,
+        providerPaymentId: gatewayResult.providerPaymentId,
+        receivingAccountId: gatewayResult.receivingAccountId,
+        status: gatewayResult.status,
+        rawStatusDetail: gatewayResult.rawStatusDetail,
+        pixQrCode: gatewayResult.pixQrCode,
+        pixQrCodeBase64: gatewayResult.pixQrCodeBase64,
+        pixTicketUrl: gatewayResult.pixTicketUrl,
+        expiresAt: gatewayResult.expiresAt,
+        lastCheckedAt: new Date(),
+      },
+    });
+
+    await recordAuditLog({
+      actorUserId: prep.order.userId,
+      action: prep.isRecoveryRetry ? "PAYMENT_PIX_RECOVERED" : "PAYMENT_PIX_CREATED",
+      entityType: "Order",
+      entityId: prep.order.id,
+      summary: `${
+        prep.isRecoveryRetry ? "Cobrança Pix recuperada com mesma chave idempotente" : "Cobrança Pix gerada"
+      } via ${gatewayResult.provider} para pedido ${prep.order.code}`,
+      metadata: {
+        paymentAttemptId: updated.id,
+        amountCents: updated.amountCents,
+        provider: updated.provider,
+      },
+    });
+
+    return updated;
+  } catch (err) {
+    const ambiguous = isAmbiguousGatewayFailure(err);
+    const detail = err instanceof Error ? err.message : "Falha na API de pagamento";
+    const prefix = ambiguous ? "AMBIGUOUS_TIMEOUT: " : "PROVIDER_ERROR: ";
+
+    await prisma.paymentAttempt.update({
+      where: { id: prep.attempt.id },
+      data: {
+        status: PaymentAttemptStatus.ERROR,
+        rawStatusDetail: (prefix + detail).slice(0, 250),
+        lastCheckedAt: new Date(),
+      },
+    });
+
+    await recordAuditLog({
+      actorUserId: prep.order.userId,
+      action: ambiguous ? "PAYMENT_PIX_CREATE_TIMEOUT" : "PAYMENT_PIX_CREATE_ERROR",
+      entityType: "Order",
+      entityId: prep.order.id,
+      summary: `Falha ao gerar Pix para pedido ${prep.order.code} (reserva preservada; chave idempotente mantida)`,
+    }).catch(() => undefined);
+
+    throw new PaymentDomainError(`Não foi possível gerar o Pix agora: ${detail}`, ambiguous ? 504 : 502);
+  }
+}
+
+export async function processMercadoPagoWebhook(params: {
+  xSignature: string | null;
+  xRequestId: string | null;
+  queryDataId: string | null;
+  payload: Record<string, unknown>;
+}) {
+  const env = getEnv();
+  const dataObj = (params.payload.data ?? {}) as Record<string, unknown>;
+  const resourceId = String(params.queryDataId ?? dataObj.id ?? params.payload.id ?? "").trim();
+  const externalEventId = String(params.payload.id ?? params.xRequestId ?? resourceId ?? "unknown");
+  const action = String(params.payload.action ?? params.payload.type ?? "payment.updated");
+
+  const secret =
+    env.mpWebhookSecret ||
+    (env.paymentMode === "homologation" ? env.authSecret : "");
+
+  const signatureValid = verifyMercadoPagoSignature({
+    xSignature: params.xSignature,
+    xRequestId: params.xRequestId,
+    dataId: resourceId,
+    secret,
+  });
+
+  if (!signatureValid) {
+    await prisma.webhookEvent
+      .create({
+        data: {
+          provider:
+            env.paymentMode === "mercadopago"
+              ? PaymentProvider.MERCADO_PAGO
+              : PaymentProvider.HOMOLOGATION_MOCK,
+          externalEventId: `${externalEventId}-rejected-${Date.now()}`,
+          action,
+          resourceId: resourceId || "missing",
+          requestId: params.xRequestId,
+          signatureValid: false,
+          payloadJson: params.payload as object,
+          status: WebhookStatus.REJECTED,
+          errorMessage: "Assinatura HMAC x-signature inválida ou ausente",
+          processedAt: new Date(),
+        },
+      })
+      .catch(() => undefined);
+
+    throw new PaymentDomainError("Assinatura do webhook inválida.", 401);
+  }
+
+  const provider =
+    env.paymentMode === "mercadopago"
+      ? PaymentProvider.MERCADO_PAGO
+      : PaymentProvider.HOMOLOGATION_MOCK;
+
+  // Deduplicação idempotente de notificações repetidas
+  const existing = await prisma.webhookEvent.findUnique({
+    where: {
+      provider_externalEventId_action_resourceId: {
+        provider,
+        externalEventId,
+        action,
+        resourceId,
+      },
+    },
+  });
+
+  if (existing && existing.status === WebhookStatus.PROCESSED) {
+    return {
+      status: "IGNORED_DUPLICATE" as const,
+      webhookEventId: existing.id,
+    };
+  }
+
+  const webhookRow =
+    existing ??
+    (await prisma.webhookEvent.create({
+      data: {
+        provider,
+        externalEventId,
+        action,
+        resourceId,
+        requestId: params.xRequestId,
+        signatureValid: true,
+        payloadJson: params.payload as object,
+        status: WebhookStatus.RECEIVED,
+      },
+    }));
+
+  try {
+    const gateway = resolvePixPaymentGateway();
+    const fetched = await gateway.fetchPayment(resourceId);
+    const result = await applyVerifiedPaymentUpdate(fetched);
+
+    await prisma.webhookEvent.update({
+      where: { id: webhookRow.id },
+      data: {
+        status: WebhookStatus.PROCESSED,
+        processedAt: new Date(),
+      },
+    });
+
+    return {
+      status: "PROCESSED" as const,
+      webhookEventId: webhookRow.id,
+      reconciliationResult: result,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Erro ao processar webhook";
+    await prisma.webhookEvent.update({
+      where: { id: webhookRow.id },
+      data: {
+        status: err instanceof PaymentDomainError && err.status === 422 ? WebhookStatus.REJECTED : WebhookStatus.FAILED,
+        errorMessage: message.slice(0, 450),
+        processedAt: new Date(),
+      },
+    });
+    throw err;
+  }
+}
+
+/**
+ * Aplica atualização verificada no provedor.
+ * Exige EXPLICITAMENTE status === PaymentAttemptStatus.APPROVED para liberar pedido,
+ * emitir ingressos ou confirmar baixa de estoque. Status ERROR/PENDING/REJECTED/CANCELLED/EXPIRED
+ * nunca liberam o pedido.
+ */
+export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
+  const env = getEnv();
+  const now = new Date();
+
+  let attemptLookup = await prisma.paymentAttempt.findFirst({
+    where: {
+      provider: fetched.provider,
+      providerPaymentId: fetched.providerPaymentId,
+    },
+  });
+
+  // Fallback seguro caso o provedor tenha criado a cobrança e dado timeout antes de salvarmos providerPaymentId
+  if (!attemptLookup && fetched.externalReference) {
+    attemptLookup = await prisma.paymentAttempt.findFirst({
+      where: {
+        orderId: fetched.externalReference,
+        provider: fetched.provider,
+        providerPaymentId: null,
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  }
+
+  if (!attemptLookup) {
+    throw new PaymentDomainError(
+      `Tentativa de pagamento não localizada para ID ${fetched.providerPaymentId}.`,
+      404
+    );
+  }
+
+  // Validação rigorosa de moeda, valor, referência e conta recebedora
+  if (fetched.currency !== "BRL") {
+    await recordAuditLog({
+      action: "PAYMENT_CURRENCY_MISMATCH",
+      entityType: "Order",
+      entityId: attemptLookup.orderId,
+      summary: `Moeda divergente (${fetched.currency}) rejeitada`,
+    });
+    throw new PaymentDomainError("Moeda da transação incompatível com BRL.", 422);
+  }
+
+  if (fetched.externalReference && fetched.externalReference !== attemptLookup.orderId) {
+    await recordAuditLog({
+      action: "PAYMENT_ORDER_MISMATCH",
+      entityType: "Order",
+      entityId: attemptLookup.orderId,
+      summary: "Referência externa do pagamento diverge do pedido",
+    });
+    throw new PaymentDomainError("Pagamento pertence a outro pedido.", 422);
+  }
+
+  if (
+    env.mpReceivingAccountId &&
+    fetched.receivingAccountId &&
+    fetched.receivingAccountId !== env.mpReceivingAccountId
+  ) {
+    await recordAuditLog({
+      action: "PAYMENT_ACCOUNT_MISMATCH",
+      entityType: "Order",
+      entityId: attemptLookup.orderId,
+      summary: "Conta recebedora divergente da configurada",
+    });
+    throw new PaymentDomainError("Conta recebedora divergente.", 422);
+  }
+
+  if (fetched.amountCents !== attemptLookup.amountCents) {
+    await recordAuditLog({
+      action: "PAYMENT_AMOUNT_MISMATCH",
+      entityType: "Order",
+      entityId: attemptLookup.orderId,
+      summary: `Valor pago (${fetched.amountCents}) diverge do pedido (${attemptLookup.amountCents})`,
+    });
+    throw new PaymentDomainError("Valor do pagamento diverge do total do pedido.", 422);
+  }
+
+  let shouldSendConfirmationEmail = false;
+  let emailOrderData: {
+    orderId: string;
+    orderCode: string;
+    userId: string;
+    buyerEmail: string;
+    buyerName: string;
+    totalCents: number;
+    ticketCodes: string[];
+  } | null = null;
+
+  const outcome = await prisma.$transaction(async (tx) => {
+    await lockOrderRow(tx, attemptLookup.orderId);
+
+    const order = await tx.order.findUnique({
+      where: { id: attemptLookup.orderId },
+      include: {
+        items: true,
+        reservations: true,
+        tickets: true,
+      },
+    });
+
+    if (!order) {
+      throw new PaymentDomainError("Pedido não encontrado.", 404);
+    }
+
+    if (fetched.amountCents !== order.totalCents) {
+      throw new PaymentDomainError("Valor incompatível com o pedido.", 422);
+    }
+
+    await tx.paymentAttempt.update({
+      where: { id: attemptLookup.id },
+      data: {
+        providerPaymentId: fetched.providerPaymentId,
+        receivingAccountId: fetched.receivingAccountId ?? attemptLookup.receivingAccountId,
+        status: fetched.status,
+        rawStatusDetail: fetched.rawStatusDetail,
+        lastCheckedAt: now,
+        approvedAt: fetched.status === PaymentAttemptStatus.APPROVED ? now : attemptLookup.approvedAt,
+      },
+    });
+
+    // Idempotência: pedido já está pago e com entregas/ingressos processados
+    if (order.status === OrderStatus.PAID) {
+      return { orderStatus: OrderStatus.PAID, note: "ALREADY_PAID" as const };
+    }
+
+    if (fetched.status === PaymentAttemptStatus.PENDING) {
+      return { orderStatus: order.status, note: "STILL_PENDING" as const };
+    }
+
+    if (fetched.status === PaymentAttemptStatus.EXPIRED) {
+      if (order.status === OrderStatus.PENDING_PAYMENT) {
+        const activeReservations = order.reservations.filter((r) => r.status === ReservationStatus.ACTIVE);
+        await releaseActiveReservationsTx(tx, order.id, activeReservations, ReservationStatus.EXPIRED, now);
+        await tx.order.update({
+          where: { id: order.id },
+          data: { status: OrderStatus.EXPIRED },
+        });
+        return { orderStatus: OrderStatus.EXPIRED, note: "PAYMENT_EXPIRED" as const };
+      }
+      return { orderStatus: order.status, note: "PAYMENT_EXPIRED" as const };
+    }
+
+    if (
+      fetched.status === PaymentAttemptStatus.REJECTED ||
+      fetched.status === PaymentAttemptStatus.CANCELLED
+    ) {
+      return { orderStatus: order.status, note: "PAYMENT_NOT_APPROVED" as const };
+    }
+
+    if (fetched.status === PaymentAttemptStatus.ERROR) {
+      await recordAuditLog(
+        {
+          actorUserId: order.userId,
+          action: "PAYMENT_STATUS_ERROR_KEPT_PENDING",
+          entityType: "Order",
+          entityId: order.id,
+          summary: `Status ERROR recebido para pedido ${order.code}; reserva ativa preservada sem liberar o pedido`,
+          metadata: { providerPaymentId: fetched.providerPaymentId, detail: fetched.rawStatusDetail },
+        },
+        tx
+      );
+      return { orderStatus: order.status, note: "PAYMENT_ERROR_NOT_APPROVED" as const };
+    }
+
+    // Exigência explícita: SOMENTE status APPROVED pode prosseguir para liberação do pedido
+    if (fetched.status !== PaymentAttemptStatus.APPROVED) {
+      return { orderStatus: order.status, note: "PAYMENT_NOT_APPROVED" as const };
+    }
+
+    const activeReservations = order.reservations.filter((r) => r.status === ReservationStatus.ACTIVE);
+    const reservationStillValid =
+      order.status === OrderStatus.PENDING_PAYMENT &&
+      activeReservations.length > 0 &&
+      (!order.reservationExpiresAt || order.reservationExpiresAt > now);
+
+    // Pagamento tardio após expiração/liberação da reserva -> NÃO emite ingresso nem baixa estoque!
+    if (!reservationStillValid) {
+      await tx.order.update({
+        where: { id: order.id },
+        data: { status: OrderStatus.NEEDS_RECONCILIATION },
+      });
+
+      await recordAuditLog(
+        {
+          actorUserId: order.userId,
+          action: "LATE_PAYMENT_NEEDS_RECONCILIATION",
+          entityType: "Order",
+          entityId: order.id,
+          summary: `Pagamento aprovado após expiração/liberação da reserva do pedido ${order.code}`,
+          metadata: { providerPaymentId: fetched.providerPaymentId },
+        },
+        tx
+      );
+
+      return {
+        orderStatus: OrderStatus.NEEDS_RECONCILIATION,
+        note: "LATE_PAYMENT_RECONCILIATION" as const,
+      };
+    }
+
+    // Confirmar reservas, baixar estoque reservado, gerar ingressos e marcar pedido como PAID
+    if (order.orderType === OrderType.TICKET) {
+      if (order.eventId) {
+        await lockEventRow(tx, order.eventId);
+      }
+      const lotIds = order.items.map((i) => i.ticketLotId).filter((id): id is string => Boolean(id));
+      await lockTicketLotRows(tx, lotIds);
+
+      const generatedCodes: string[] = [];
+
+      for (const item of order.items) {
+        if (!item.ticketLotId || !order.eventId) continue;
+
+        await tx.ticketLot.update({
+          where: { id: item.ticketLotId },
+          data: {
+            quantityReserved: { decrement: item.quantity },
+            quantitySold: { increment: item.quantity },
+          },
+        });
+
+        for (let i = 0; i < item.quantity; i += 1) {
+          const code = generateReadableCode("DL");
+          const qrSecretToken = generateOpaqueToken(24);
+          await tx.ticket.create({
+            data: {
+              orderId: order.id,
+              orderItemId: item.id,
+              eventId: order.eventId,
+              ticketLotId: item.ticketLotId,
+              ownerUserId: order.userId,
+              holderName: order.buyerNameSnapshot,
+              holderEmail: order.buyerEmailSnapshot,
+              code,
+              qrSecretToken,
+              status: TicketStatus.VALID,
+            },
+          });
+          generatedCodes.push(code);
+        }
+      }
+
+      emailOrderData = {
+        orderId: order.id,
+        orderCode: order.code,
+        userId: order.userId,
+        buyerEmail: order.buyerEmailSnapshot,
+        buyerName: order.buyerNameSnapshot,
+        totalCents: order.totalCents,
+        ticketCodes: generatedCodes,
+      };
+    } else {
+      const variantIds = order.items.map((i) => i.variantId).filter((id): id is string => Boolean(id));
+      await lockProductVariantRows(tx, variantIds);
+
+      for (const item of order.items) {
+        if (!item.variantId) continue;
+        await tx.productVariant.update({
+          where: { id: item.variantId },
+          data: { stockReserved: { decrement: item.quantity } },
+        });
+        await tx.inventoryMovement.create({
+          data: {
+            variantId: item.variantId,
+            orderId: order.id,
+            actorUserId: order.userId,
+            type: InventoryMovementType.SALE_CONFIRM,
+            quantityDeltaAvailable: 0,
+            quantityDeltaReserved: -item.quantity,
+            reason: `Saída confirmada por pagamento aprovado do pedido ${order.code}`,
+          },
+        });
+      }
+
+      emailOrderData = {
+        orderId: order.id,
+        orderCode: order.code,
+        userId: order.userId,
+        buyerEmail: order.buyerEmailSnapshot,
+        buyerName: order.buyerNameSnapshot,
+        totalCents: order.totalCents,
+        ticketCodes: [],
+      };
+    }
+
+    await tx.inventoryReservation.updateMany({
+      where: { orderId: order.id, status: ReservationStatus.ACTIVE },
+      data: { status: ReservationStatus.CONFIRMED, confirmedAt: now },
+    });
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status: OrderStatus.PAID,
+        paidAt: now,
+      },
+    });
+
+    await recordAuditLog(
+      {
+        actorUserId: order.userId,
+        action: "ORDER_PAYMENT_APPROVED",
+        entityType: "Order",
+        entityId: order.id,
+        summary: `Pedido ${order.code} confirmado como pago (${order.orderType})`,
+        metadata: {
+          provider: fetched.provider,
+          providerPaymentId: fetched.providerPaymentId,
+          totalCents: order.totalCents,
+        },
+      },
+      tx
+    );
+
+    shouldSendConfirmationEmail = true;
+    return { orderStatus: OrderStatus.PAID, note: "CONFIRMED" as const };
+  });
+
+  if (shouldSendConfirmationEmail && emailOrderData !== null) {
+    const info = emailOrderData as {
+      orderId: string;
+      orderCode: string;
+      userId: string;
+      buyerEmail: string;
+      buyerName: string;
+      totalCents: number;
+      ticketCodes: string[];
+    };
+    const ticketSummary =
+      info.ticketCodes.length > 0
+        ? `Ingressos emitidos: ${info.ticketCodes.join(", ")}. Acesse sua área do comprador para exibir o QR Code.`
+        : "Seu pedido da loja foi confirmado e entrou na fila de preparação para entrega em Araxá/MG.";
+
+    await sendTransactionalEmail({
+      to: info.buyerEmail,
+      subject: `Atlética Delírio — Pedido ${info.orderCode} confirmado`,
+      text: `Olá, ${info.buyerName}! Seu pagamento de ${formatCentsBRL(info.totalCents)} para o pedido ${info.orderCode} foi confirmado.\n\n${ticketSummary}`,
+      template: "order_confirmed",
+      orderId: info.orderId,
+      userId: info.userId,
+      payload: { orderCode: info.orderCode, totalCents: info.totalCents },
+    });
+  }
+
+  return outcome;
+}

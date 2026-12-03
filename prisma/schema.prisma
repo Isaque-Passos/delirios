@@ -1,0 +1,701 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  BUYER
+  DOORKEEPER
+  ADMIN
+}
+
+enum AuthTokenPurpose {
+  MAGIC_LOGIN
+  EMAIL_VERIFICATION
+}
+
+enum EventStatus {
+  DRAFT
+  PUBLISHED
+  CLOSED
+  CANCELLED
+}
+
+enum ProductStatus {
+  DRAFT
+  ACTIVE
+  INACTIVE
+  OUT_OF_STOCK
+}
+
+enum OrderType {
+  TICKET
+  PRODUCT
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAID
+  EXPIRED
+  CANCELLED
+  NEEDS_RECONCILIATION
+  REFUND_REQUESTED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum ReservationStatus {
+  ACTIVE
+  CONFIRMED
+  RELEASED
+  EXPIRED
+}
+
+enum PaymentProvider {
+  MERCADO_PAGO
+  HOMOLOGATION_MOCK
+}
+
+enum PaymentAttemptStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  EXPIRED
+  CANCELLED
+  ERROR
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSED
+  IGNORED_DUPLICATE
+  REJECTED
+  FAILED
+}
+
+enum TicketStatus {
+  VALID
+  USED
+  CANCELLED
+  REFUNDED
+}
+
+enum CheckinOutcome {
+  VALID_CHECKED_IN
+  ALREADY_USED
+  WRONG_EVENT
+  CANCELLED
+  REFUNDED
+  NOT_FOUND
+  UNAUTHORIZED
+}
+
+enum InventoryMovementType {
+  RESERVE
+  RESERVE_RELEASE
+  SALE_CONFIRM
+  MANUAL_ADJUSTMENT
+  PHYSICAL_RETURN
+  RESTOCK
+}
+
+enum DeliveryStatus {
+  AWAITING_PREPARATION
+  PREPARING
+  OUT_FOR_DELIVERY
+  DELIVERED
+  CANCELLED
+}
+
+enum CancellationStatus {
+  REQUESTED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  COMPLETED
+}
+
+enum PhysicalReturnStatus {
+  NOT_APPLICABLE
+  PENDING
+  RECEIVED
+  RESTOCKED
+  DISCARDED
+}
+
+enum RefundStatus {
+  PENDING
+  PROCESSING
+  APPROVED
+  FAILED
+}
+
+enum SupportCategory {
+  ORDER
+  TICKET
+  DELIVERY
+  CANCELLATION
+  GENERAL
+}
+
+enum SupportStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_BUYER
+  RESOLVED
+  CLOSED
+}
+
+enum SupportSenderRole {
+  BUYER
+  ADMIN
+  SYSTEM
+}
+
+enum EmailStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model User {
+  id                  String   @id @default(cuid())
+  name                String
+  email               String   @unique
+  phone               String?
+  documentOptional    String?
+  passwordHash        String?
+  role                UserRole @default(BUYER)
+  active              Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  sessions            Session[]
+  authTokens          AuthToken[]
+  doorkeeperEvents    DoorkeeperAssignment[]
+  orders              Order[]
+  ticketsOwned        Ticket[]              @relation("TicketOwner")
+  ticketsCheckedIn    Ticket[]              @relation("TicketChecker")
+  checkinLogs         TicketCheckinLog[]
+  inventoryMovements  InventoryMovement[]
+  deliveriesUpdated   Delivery[]
+  cancellationsOpened CancellationRequest[] @relation("CancellationBuyer")
+  cancellationsDecided CancellationRequest[] @relation("CancellationDecider")
+  refundsInitiated    Refund[]
+  supportTickets      SupportTicket[]
+  supportMessages     SupportMessage[]
+  auditLogs           AuditLog[]
+  emailLogs           EmailLog[]
+
+  @@index([role])
+}
+
+model Session {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  revokedAt DateTime?
+  userAgent String?
+  ipHash    String?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, expiresAt])
+}
+
+model AuthToken {
+  id        String           @id @default(cuid())
+  email     String
+  userId    String?
+  user      User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenHash String           @unique
+  purpose   AuthTokenPurpose @default(MAGIC_LOGIN)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime         @default(now())
+
+  @@index([email, purpose])
+}
+
+model SiteSettings {
+  id                      String   @id @default("default")
+  athleticName            String   @default("Atlética Delírio")
+  courseName              String   @default("Biomedicina")
+  institutionName         String   @default("UNIARAXÁ")
+  cityState               String   @default("Araxá/MG")
+  instagramHandle         String   @default("@atleticadelirio_")
+  officialEmail           String?
+  supportChannelNote      String   @default("Atendimento via chamados na área do comprador e Instagram oficial @atleticadelirio_.")
+  aboutSummary            String
+  aboutHistory            String   @default("")
+  commissionJoinText      String
+  boardMembersJson        Json     @default("[]")
+  privacyPolicyText       String   @default("")
+  cancellationPolicyText  String   @default("")
+  deliveryPolicyText      String   @default("")
+  deliveryCity            String   @default("Araxá")
+  deliveryState           String   @default("MG")
+  deliveryFeeCents        Int?
+  deliveryDeadlineText    String?
+  deliveryConfigReady     Boolean  @default(false)
+  reservationTtlMinutes   Int      @default(15)
+  salesEnabled            Boolean  @default(false)
+  receivingAccountSummary String   @default("Conta recebedora em definição (ambiente de homologação)")
+  updatedAt               DateTime @updatedAt
+}
+
+model Event {
+  id            String      @id @default(cuid())
+  slug          String      @unique
+  title         String
+  description   String
+  imageUrl      String?
+  venueName     String?
+  venueAddress  String?
+  city          String      @default("Araxá/MG")
+  startsAt      DateTime?
+  endsAt        DateTime?
+  totalCapacity Int         @default(0)
+  rulesText     String      @default("")
+  status        EventStatus @default(DRAFT)
+  salesOpen     Boolean     @default(false)
+  isSample      Boolean     @default(false)
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  ticketLots    TicketLot[]
+  orders        Order[]
+  tickets       Ticket[]
+  checkinLogs   TicketCheckinLog[]
+  doorkeepers   DoorkeeperAssignment[]
+
+  @@index([status, startsAt])
+}
+
+model DoorkeeperAssignment {
+  id        String   @id @default(cuid())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  eventId   String
+  event     Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@unique([userId, eventId])
+}
+
+model TicketLot {
+  id               String   @id @default(cuid())
+  eventId          String
+  event            Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  name             String
+  priceCents       Int
+  quantityTotal    Int
+  quantityReserved Int      @default(0)
+  quantitySold     Int      @default(0)
+  salesStartAt     DateTime?
+  salesEndAt       DateTime?
+  maxPerOrder      Int      @default(4)
+  active           Boolean  @default(true)
+  sortOrder        Int      @default(0)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  orderItems       OrderItem[]
+  reservations     InventoryReservation[]
+  tickets          Ticket[]
+
+  @@index([eventId, active, sortOrder])
+}
+
+model Product {
+  id             String        @id @default(cuid())
+  slug           String        @unique
+  name           String
+  description    String
+  imagesJson     Json          @default("[]")
+  basePriceCents Int?
+  status         ProductStatus @default(DRAFT)
+  isConcept      Boolean       @default(false)
+  isSample       Boolean       @default(false)
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  variants       ProductVariant[]
+  orderItems     OrderItem[]
+
+  @@index([status, isConcept])
+}
+
+model ProductVariant {
+  id             String   @id @default(cuid())
+  productId      String
+  product        Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku            String   @unique
+  label          String
+  size           String?
+  color          String?
+  priceCents     Int
+  stockAvailable Int      @default(0)
+  stockReserved  Int      @default(0)
+  active         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  orderItems     OrderItem[]
+  reservations   InventoryReservation[]
+  movements      InventoryMovement[]
+
+  @@index([productId, active])
+}
+
+model InventoryMovement {
+  id                     String                @id @default(cuid())
+  variantId              String
+  variant                ProductVariant        @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  orderId                String?
+  order                  Order?                @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  actorUserId            String?
+  actor                  User?                 @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  type                   InventoryMovementType
+  quantityDeltaAvailable Int
+  quantityDeltaReserved  Int                   @default(0)
+  reason                 String
+  createdAt              DateTime              @default(now())
+
+  @@index([variantId, createdAt])
+  @@index([orderId])
+}
+
+model Order {
+  id                   String      @id @default(cuid())
+  code                 String      @unique
+  buyerAccessTokenHash String
+  userId               String
+  user                 User        @relation(fields: [userId], references: [id], onDelete: Restrict)
+  orderType            OrderType
+  eventId              String?
+  event                Event?      @relation(fields: [eventId], references: [id], onDelete: SetNull)
+  buyerNameSnapshot    String
+  buyerEmailSnapshot   String
+  buyerPhoneSnapshot   String?
+  subtotalCents        Int
+  deliveryFeeCents     Int         @default(0)
+  totalCents           Int
+  status               OrderStatus @default(PENDING_PAYMENT)
+  reservationExpiresAt DateTime?
+  paidAt               DateTime?
+  cancelledAt          DateTime?
+  notes                String?
+  createdAt            DateTime    @default(now())
+  updatedAt            DateTime    @updatedAt
+
+  items                OrderItem[]
+  reservations         InventoryReservation[]
+  paymentAttempts      PaymentAttempt[]
+  tickets              Ticket[]
+  delivery             Delivery?
+  cancellations        CancellationRequest[]
+  refunds              Refund[]
+  supportTickets       SupportTicket[]
+  inventoryMovements   InventoryMovement[]
+  emailLogs            EmailLog[]
+
+  @@index([userId, createdAt])
+  @@index([status, reservationExpiresAt])
+}
+
+model OrderItem {
+  id                     String          @id @default(cuid())
+  orderId                String
+  order                  Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  itemType               OrderType
+  ticketLotId            String?
+  ticketLot              TicketLot?      @relation(fields: [ticketLotId], references: [id], onDelete: SetNull)
+  productId              String?
+  product                Product?        @relation(fields: [productId], references: [id], onDelete: SetNull)
+  variantId              String?
+  variant                ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  titleSnapshot          String
+  variantSnapshot        String?
+  unitPriceCentsSnapshot Int
+  quantity               Int
+  totalCentsSnapshot     Int
+  createdAt              DateTime        @default(now())
+
+  tickets                Ticket[]
+
+  @@index([orderId])
+}
+
+model InventoryReservation {
+  id          String            @id @default(cuid())
+  orderId     String
+  order       Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  ticketLotId String?
+  ticketLot   TicketLot?        @relation(fields: [ticketLotId], references: [id], onDelete: Cascade)
+  variantId   String?
+  variant     ProductVariant?   @relation(fields: [variantId], references: [id], onDelete: Cascade)
+  quantity    Int
+  status      ReservationStatus @default(ACTIVE)
+  expiresAt   DateTime
+  confirmedAt DateTime?
+  releasedAt  DateTime?
+  createdAt   DateTime          @default(now())
+
+  @@index([orderId, status])
+  @@index([status, expiresAt])
+  @@index([ticketLotId, status])
+  @@index([variantId, status])
+}
+
+model PaymentAttempt {
+  id                 String               @id @default(cuid())
+  orderId            String
+  order              Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  provider           PaymentProvider
+  idempotencyKey     String               @unique
+  providerPaymentId  String?
+  receivingAccountId String?
+  currency           String               @default("BRL")
+  amountCents        Int
+  status             PaymentAttemptStatus @default(PENDING)
+  pixQrCode          String?
+  pixQrCodeBase64    String?
+  pixTicketUrl       String?
+  expiresAt          DateTime?
+  rawStatusDetail    String?
+  lastCheckedAt      DateTime?
+  approvedAt         DateTime?
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  refunds            Refund[]
+
+  @@unique([provider, providerPaymentId])
+  @@index([orderId, createdAt])
+}
+
+model WebhookEvent {
+  id              String          @id @default(cuid())
+  provider        PaymentProvider
+  externalEventId String
+  action          String
+  resourceId      String
+  requestId       String?
+  signatureValid  Boolean
+  payloadJson     Json
+  status          WebhookStatus   @default(RECEIVED)
+  errorMessage    String?
+  processedAt     DateTime?
+  createdAt       DateTime        @default(now())
+
+  @@unique([provider, externalEventId, action, resourceId])
+  @@index([resourceId, createdAt])
+}
+
+model Ticket {
+  id               String       @id @default(cuid())
+  orderId          String
+  order            Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderItemId      String
+  orderItem        OrderItem    @relation(fields: [orderItemId], references: [id], onDelete: Cascade)
+  eventId          String
+  event            Event        @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  ticketLotId      String
+  ticketLot        TicketLot    @relation(fields: [ticketLotId], references: [id], onDelete: Restrict)
+  ownerUserId      String
+  owner            User         @relation("TicketOwner", fields: [ownerUserId], references: [id], onDelete: Restrict)
+  holderName       String
+  holderEmail      String
+  code             String       @unique
+  qrSecretToken    String       @unique
+  status           TicketStatus @default(VALID)
+  usedAt           DateTime?
+  checkedInByUserId String?
+  checkedInBy      User?        @relation("TicketChecker", fields: [checkedInByUserId], references: [id], onDelete: SetNull)
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  checkinLogs      TicketCheckinLog[]
+
+  @@index([orderId])
+  @@index([eventId, status])
+  @@index([ownerUserId])
+}
+
+model TicketCheckinLog {
+  id             String         @id @default(cuid())
+  ticketId       String?
+  ticket         Ticket?        @relation(fields: [ticketId], references: [id], onDelete: SetNull)
+  eventId        String
+  event          Event          @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  operatorUserId String
+  operator       User           @relation(fields: [operatorUserId], references: [id], onDelete: Restrict)
+  scannedValue   String
+  outcome        CheckinOutcome
+  createdAt      DateTime       @default(now())
+
+  @@index([eventId, createdAt])
+  @@index([ticketId])
+}
+
+model Delivery {
+  id                    String         @id @default(cuid())
+  orderId               String         @unique
+  order                 Order          @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  recipientName         String
+  recipientPhone        String
+  street                String
+  number                String
+  complement            String?
+  neighborhood          String
+  city                  String
+  state                 String
+  zipCode               String
+  notes                 String?
+  feeCents              Int
+  estimatedDeadlineText String
+  status                DeliveryStatus @default(AWAITING_PREPARATION)
+  updatedByUserId       String?
+  updatedBy             User?          @relation(fields: [updatedByUserId], references: [id], onDelete: SetNull)
+  dispatchedAt          DateTime?
+  deliveredAt           DateTime?
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  @@index([status, createdAt])
+}
+
+model CancellationRequest {
+  id                        String               @id @default(cuid())
+  orderId                   String
+  order                     Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  userId                    String
+  user                      User                 @relation("CancellationBuyer", fields: [userId], references: [id], onDelete: Restrict)
+  reason                    String
+  status                    CancellationStatus   @default(REQUESTED)
+  adminDecisionNote         String?
+  decidedByUserId           String?
+  decidedBy                 User?                @relation("CancellationDecider", fields: [decidedByUserId], references: [id], onDelete: SetNull)
+  decidedAt                 DateTime?
+  physicalReturnRequired    Boolean              @default(false)
+  physicalReturnStatus      PhysicalReturnStatus @default(NOT_APPLICABLE)
+  physicalReturnNotes       String?
+  physicalReturnRestockedAt DateTime?
+  createdAt                 DateTime             @default(now())
+  updatedAt                 DateTime             @updatedAt
+
+  refunds                   Refund[]
+
+  @@index([orderId, status])
+  @@index([userId, createdAt])
+}
+
+model Refund {
+  id                    String               @id @default(cuid())
+  cancellationRequestId String?
+  cancellationRequest   CancellationRequest? @relation(fields: [cancellationRequestId], references: [id], onDelete: SetNull)
+  orderId               String
+  order                 Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  paymentAttemptId      String
+  paymentAttempt        PaymentAttempt       @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
+  idempotencyKey        String               @unique
+  providerRefundId      String?
+  amountCents           Int
+  status                RefundStatus         @default(PENDING)
+  rawResponseJson       Json?
+  errorMessage          String?
+  initiatedByUserId     String
+  initiatedBy           User                 @relation(fields: [initiatedByUserId], references: [id], onDelete: Restrict)
+  confirmedAt           DateTime?
+  createdAt             DateTime             @default(now())
+  updatedAt             DateTime             @updatedAt
+
+  @@index([orderId, status])
+  @@index([paymentAttemptId, status])
+}
+
+model SupportTicket {
+  id             String          @id @default(cuid())
+  protocol       String          @unique
+  orderId        String?
+  order          Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  userId         String?
+  user           User?           @relation(fields: [userId], references: [id], onDelete: SetNull)
+  requesterName  String
+  requesterEmail String
+  subject        String
+  category       SupportCategory @default(GENERAL)
+  status         SupportStatus   @default(OPEN)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  messages       SupportMessage[]
+
+  @@index([userId, createdAt])
+  @@index([status, createdAt])
+}
+
+model SupportMessage {
+  id              String            @id @default(cuid())
+  supportTicketId String
+  supportTicket   SupportTicket     @relation(fields: [supportTicketId], references: [id], onDelete: Cascade)
+  senderUserId    String?
+  sender          User?             @relation(fields: [senderUserId], references: [id], onDelete: SetNull)
+  senderRole      SupportSenderRole
+  body            String
+  createdAt       DateTime          @default(now())
+
+  @@index([supportTicketId, createdAt])
+}
+
+model AuditLog {
+  id           String    @id @default(cuid())
+  actorUserId  String?
+  actor        User?     @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  actorRole    UserRole?
+  action       String
+  entityType   String
+  entityId     String
+  summary      String
+  metadataJson Json?
+  createdAt    DateTime  @default(now())
+
+  @@index([entityType, entityId, createdAt])
+  @@index([createdAt])
+}
+
+model EmailLog {
+  id                String      @id @default(cuid())
+  orderId           String?
+  order             Order?      @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  userId            String?
+  user              User?       @relation(fields: [userId], references: [id], onDelete: SetNull)
+  toEmail           String
+  subject           String
+  template          String
+  status            EmailStatus @default(PENDING)
+  provider          String
+  providerMessageId String?
+  errorMessage      String?
+  attempts          Int         @default(0)
+  payloadJson       Json?
+  createdAt         DateTime    @default(now())
+  sentAt            DateTime?
+
+  @@index([status, createdAt])
+  @@index([orderId])
+}
+
+model RateLimitRecord {
+  key       String   @id
+  count     Int      @default(1)
+  resetAt   DateTime
+  updatedAt DateTime @updatedAt
+}
