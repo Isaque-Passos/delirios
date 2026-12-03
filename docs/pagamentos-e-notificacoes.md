@@ -1,0 +1,54 @@
+# Pagamentos Pix, Notificações e Implantação
+
+## 1. Configuração do Pix (Mercado Pago)
+
+O sistema encapsula o gateway em `src/lib/payments/provider.ts` e suporta dois modos definidos por `PAYMENT_MODE`:
+
+1. **`homologation` (padrão seguro enquanto não há conta recebedora):**
+   - Usa `HomologationMockPixGateway` (`HOMOLOGATION_MOCK`).
+   - Gera QR Code e Copia e Cola marcados como teste e valida webhooks assinados via `/api/payments/homologation/simulate` para homologação.
+   - Bloqueado automaticamente caso `APP_ENV=production` e `SALES_ENABLED=true`.
+2. **`mercadopago` (produção / sandbox Mercado Pago):**
+   - Cria cobrança individual via `POST https://api.mercadopago.com/v1/payments` (`payment_method_id: "pix"`, `X-Idempotency-Key`, `external_reference`, `date_of_expiration`, `notification_url`).
+   - Recebe notificações em `POST /api/payments/webhook/mercadopago`.
+   - Valida o cabeçalho `x-signature` (`ts`, `v1`) + `x-request-id` + `data.id` via HMAC-SHA256 com `MP_WEBHOOK_SECRET` usando `crypto.timingSafeEqual`.
+   - Consulta `GET /v1/payments/{id}` no provedor antes de confirmar qualquer pedido e confere moeda (`BRL`), `transaction_amount`, `external_reference` e `collector_id` (`MP_RECEIVING_ACCOUNT_ID`).
+   - Executa reembolsos idempotentes via `POST /v1/payments/{id}/refunds` com `X-Idempotency-Key` e `X-Render-In-Process-Refunds: true`.
+
+### Variáveis necessárias para ativar Mercado Pago
+- `APP_ENV=production`
+- `PAYMENT_MODE=mercadopago`
+- `MP_ACCESS_TOKEN` (token da conta recebedora definida pela diretoria)
+- `MP_WEBHOOK_SECRET` (chave secreta configurada no painel Webhooks do Mercado Pago para `https://seu-dominio/api/payments/webhook/mercadopago`, tópico `payment`)
+- `MP_RECEIVING_ACCOUNT_ID` (ID numérico da conta recebedora para conferência extra)
+- `RECEIVING_ACCOUNT_READY=true` e `SALES_ENABLED=true`
+
+---
+
+## 2. Configuração de E-mail Transacional
+
+Encapsulado em `src/lib/email/mailer.ts` via `EMAIL_MODE`:
+- `outbox`: apenas grava em `EmailLog` e imprime no log local (padrão seguro em desenvolvimento e testes; nunca envia mensagens reais para clientes).
+- `smtp`: usa `nodemailer` com `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`.
+- `resend`: usa API HTTP do Resend com `RESEND_API_KEY`.
+
+Falhas no provedor de e-mail são gravadas em `EmailLog` com status `FAILED` **sem cancelar ou perder a compra confirmada**.
+
+---
+
+## 3. Implantação em Produção (Next.js Standalone + PostgreSQL)
+
+1. Provisionar servidor compatível (VPS Linux com Docker / Coolify / Caddy ou PaaS Node + PostgreSQL 17).
+2. Definir `.env` completo com `AUTH_SECRET` forte (>= 32 caracteres aleatórios) e URL pública HTTPS (`APP_BASE_URL`).
+3. Executar migrations antes de subir a nova versão:
+   ```sh
+   npx prisma migrate deploy
+   npx tsx prisma/seed.ts
+   ```
+4. Gerar build standalone:
+   ```sh
+   npm run build
+   ```
+   Ou subir via container Docker usando `output: "standalone"` (`.next/standalone/server.js`), garantindo volume persistente para `./uploads` e banco PostgreSQL.
+5. Criar a primeira conta administrativa com variáveis temporárias de ambiente (`SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` com 10+ caracteres) ao rodar `npm run db:seed`, sem deixar credenciais padrão em código ou repositório.
+6. Confirmar HTTPS ativo (requisito obrigatório para câmera da portaria em celulares e webhooks do Mercado Pago).

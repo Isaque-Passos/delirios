@@ -1,0 +1,154 @@
+.header {
+  min-height: 88px;
+  padding: 0 5.2%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.11);
+  background: var(--deep);
+  position: sticky;
+  top: 0;
+  z-index: 40;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-shrink: 0;
+}
+
+.brand img {
+  width: 68px;
+  height: 68px;
+  object-fit: contain;
+  border-radius: 50%;
+}
+
+.brandTitle {
+  font: 800 24px/0.95 var(--display);
+  letter-spacing: 0.8px;
+  color: var(--cream);
+}
+
+.brandSub {
+  display: block;
+  font: 500 9px/1.2 var(--body);
+  letter-spacing: 1.6px;
+  color: var(--gold);
+  margin-top: 4px;
+}
+
+.nav {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.nav a {
+  padding: 6px 2px;
+  transition: color 150ms var(--ease-out);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .nav a:hover {
+    color: var(--gold);
+  }
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.cta {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 10px 15px;
+  border: 1px solid rgba(219, 183, 103, 0.45);
+  color: var(--cream);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.ctaArrow {
+  color: var(--gold);
+}
+
+.menuButton {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  background: transparent;
+  border: 1px solid rgba(219, 183, 103, 0.4);
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.menuButton span {
+  color: var(--gold);
+}
+
+@media (max-width: 960px) {
+  .menuButton {
+    display: inline-flex;
+  }
+  .nav {
+    display: none;
+    position: absolute;
+    top: 100%;
+    left: 0;
+    width: 100%;
+    background: var(--deep);
+    border-bottom: 1px solid rgba(219, 183, 103, 0.35);
+    padding: 16px 5.2% 22px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 10px;
+  }
+  .navOpen {
+    display: flex;
+  }
+  .ctaDesktop {
+    display: none;
+  }
+}
+
+@media (max-width: 520px) {
+  .header {
+    padding: 0 4%;
+    gap: 8px;
+    min-height: 76px;
+  }
+  .brand {
+    gap: 8px;
+  }
+  .brand img {
+    width: 48px;
+    height: 48px;
+  }
+  .brandTitle {
+    font-size: 18px;
+  }
+  .brandSub {
+    font-size: 8px;
+    letter-spacing: 0.9px;
+  }
+  .cta {
+    padding: 7px 10px;
+    font-size: 11px;
+    gap: 4px;
+  }
+  .menuButton {
+    padding: 7px 9px;
+    font-size: 11px;
+    gap: 5px;
+  }
+}

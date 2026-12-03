@@ -8,6 +8,18 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
+# Next.js e artefatos de build/teste
+.next/
+out/
+dist/
+coverage/
+playwright-report/
+test-results/
+.embedded-pg/
+uploads/
+next-env.d.ts
+*.tsbuildinfo
+
 # Variáveis de ambiente
 .env
 .env.*
@@ -33,4 +45,3 @@ temp/
 *.tar.gz
 *.tgz
 *.zip
-

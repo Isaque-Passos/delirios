@@ -1,28 +1,95 @@
-# Delírios — Atlética de Biomedicina do UNIARAXÁ
+# Atlética Delírio — Plataforma Oficial (Biomedicina · UNIARAXÁ)
 
-Primeira proposta de site institucional com agenda e prévia de coleção. Site estático na raiz do projeto, sem dependências de build.
+Plataforma web completa da **Atlética Delírio** (curso de Biomedicina do UNIARAXÁ, Araxá/MG) para divulgação de festas e encontros, venda de ingressos com QR Code individual via Pix, portaria online com validação atômica, loja com estoque integrado, entregas locais em Araxá/MG, área do comprador, chamados de suporte, cancelamentos/reembolsos e painel administrativo.
 
-## Executar localmente
+> **Estado atual:** **Homologação** (`APP_ENV=homologation`, `SALES_ENABLED=false`). Vendas reais permanecem desativadas até definição da conta recebedora, credenciais do provedor Pix, regras comerciais e domínio definitivo.
 
+---
+
+## Stack Principal
+
+- **Next.js (App Router) + TypeScript** (`output: "standalone"`)
+- **PostgreSQL 17 + Prisma ORM** (migrations, transações com `SELECT ... FOR UPDATE`, constraints `CHECK` no banco)
+- **Validação:** Zod
+- **Autenticação:** Cookie `HttpOnly` assinado (`jose` HS256) + sessão revogável em PostgreSQL + hash de senha `bcryptjs` + link temporário de acesso por e-mail (expiração 15 min, uso único)
+- **Pagamentos Pix:** Gateway encapsulado para **Mercado Pago Pix** (com `X-Idempotency-Key`, validação `x-signature` HMAC-SHA256 e reembolso idempotente) + **Adaptador exclusivo de Homologação**
+- **QR Code & Câmera:** `qrcode` (geração sem dados pessoais) + `html5-qrcode` (leitura pela câmera na portaria com alternativa manual)
+- **E-mail transacional:** Encapsulado (`outbox` / `smtp` via Nodemailer / `resend`) com registro persistido em `EmailLog`
+- **Testes:** Vitest (integração e concorrência contra PostgreSQL real) + Playwright (E2E desktop e mobile)
+
+---
+
+## Como Instalar e Executar Localmente
+
+### 1. Instalar dependências
 ```sh
-node server.mjs
+npm install
 ```
 
-Acesse http://localhost:4173.
+### 2. Configurar variáveis de ambiente
+Copie `.env.example` para `.env` e ajuste os valores conforme necessário:
+```sh
+cp .env.example .env
+```
 
-## Direção visual
+### 3A. Executar com PostgreSQL via Docker Compose (recomendado quando Docker estiver disponível)
+```sh
+docker compose up -d
+npx prisma migrate deploy
+npx tsx prisma/seed-dev.ts
+npm run dev
+```
+Acesse `http://localhost:3100`.
 
-- Vinho `#420D20`: cor de marca; vinho profundo `#23070E`: fundos.
-- Dourado `#DBB767`: chamadas e destaques.
-- Preto `#100E0F`: agenda e rodapé.
-- Vermelho `#BF263D`: faixa e acentos.
-- Marfim `#F2EEE5`: leitura e contraste.
-- Barlow Condensed para títulos; DM Sans para corpo (Google Fonts, com fallback local).
+### 3B. Executar localmente sem Docker (usando PostgreSQL 17 embutido para desenvolvimento)
+```sh
+npm run dev:homolog
+```
+Este comando inicializa automaticamente um servidor PostgreSQL 17 local em `.embedded-pg/dev`, aplica as migrations (`prisma migrate deploy`), executa `prisma/seed-dev.ts` e inicia o Next.js em `http://localhost:3100`.
 
-## Conteúdo e limites desta versão
+### Contas de Homologação (`prisma/seed-dev.ts` — bloqueadas em produção)
+- **Administrador:** `admin@delirio.local` / `DelirioHomolog!2026`
+- **Portaria:** `portaria@delirio.local` / `DelirioHomolog!2026`
+- **Comprador:** `comprador@delirio.local` / `DelirioHomolog!2026`
 
-Instituição e curso fornecidos pelo usuário. Artes originais copiadas sem edição. A arte do escudo diz “Delírio”; o site usa “Delírios”, conforme solicitado. Confirmar nome final antes de lançamento público.
+> **Produção (`prisma/seed.ts`):** nunca cria senhas padrão nem produtos/eventos fictícios. Para criar o primeiro administrador em produção, passe `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` (mínimo 10 caracteres) ao rodar `npm run db:seed`.
 
-Agenda sem eventos fictícios. Os três produtos são propostas ilustrativas explicitamente identificadas, não itens reais disponíveis. Não há checkout, pagamento, estoque, envio de formulários nem coleta de dados. O convite para participar informa que contatos ainda serão divulgados.
+---
 
-Para ativar os fluxos comerciais: receber catálogo, fotos finais, preços, tamanhos, estoque, retirada/entrega, canal de atendimento e meio de pagamento; depois integrar pedidos e pagamentos. Para agenda: datas, locais, valores e links oficiais. Para participação: contato e processo de associação.
+## Testes Automatizados
+
+### Testes de Integração e Concorrência (Vitest + PostgreSQL 17 real)
+```sh
+npm test
+```
+
+### Testes End-to-End no Navegador (Playwright + Chromium)
+```sh
+npm run test:e2e
+```
+
+---
+
+## Estratégia de Atualização de Disponibilidade
+
+- A proteção contra venda acima do estoque/capacidade ou dupla entrada na portaria reside integralmente no **PostgreSQL** (`SELECT ... FOR UPDATE`, atualização condicional atômica e restrições `CHECK`).
+- Páginas públicas e APIs de eventos, produtos e acompanhamento de pedido usam carregamento dinâmico (`force-dynamic` / `no-store`) com liberação automática de reservas Pix vencidas (`releaseExpiredReservations()`).
+- Na tela de pagamento Pix (`/pedidos/[id]`), um polling curto a cada 4 segundos atualiza o status assim que o webhook confirma o pagamento.
+
+---
+
+## Preservação do Protótipo Anterior e Divergência `.openai/hosting.json`
+
+- A versão estática inicial está preservada na branch Git `legacy-static-v0` (tag `v0-static-prototype`, commit `f8e5554`) e no diretório `legacy-static/`.
+- As artes originais em `assets/` foram preservadas sem alteração e replicadas byte a byte em `public/assets/`.
+- A divergência identificada em `.openai/hosting.json` (`"directory": "dist"` com arquivos na raiz) e a incompatibilidade do Sites estático com Next.js + PostgreSQL estão documentadas em [docs/arquitetura-e-hospedagem.md](docs/arquitetura-e-hospedagem.md).
+
+---
+
+## Documentação Adicional
+
+- [Diagnóstico, Arquitetura e Análise de Hospedagem](docs/arquitetura-e-hospedagem.md)
+- [Pagamentos Pix, Notificações e Implantação](docs/pagamentos-e-notificacoes.md)
+- [Manual do Administrador e da Portaria](docs/manual-admin-e-portaria.md)
+- [Backup e Restauração](docs/backup-e-restauracao.md)
+- [Custos Previstos e Pendências para Abrir Vendas](docs/custos-e-pendencias.md)

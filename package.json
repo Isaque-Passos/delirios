@@ -1,0 +1,47 @@
+{
+  "name": "atletica-delirio",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Plataforma web da Atlética Delírio (Biomedicina — UNIARAXÁ, Araxá/MG): eventos, ingressos Pix, portaria, loja com estoque integrado, entregas e painel administrativo.",
+  "scripts": {
+    "dev": "next dev -p 3100",
+    "dev:homolog": "tsx scripts/dev-server.ts",
+    "build": "prisma generate && next build",
+    "start": "next start -p 3100",
+    "typecheck": "tsc --noEmit",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:migrate:dev": "prisma migrate dev",
+    "db:seed": "tsx prisma/seed.ts",
+    "db:seed:dev": "tsx prisma/seed-dev.ts",
+    "test": "tsx scripts/run-integration-tests.ts",
+    "test:e2e": "tsx scripts/run-e2e-tests.ts"
+  },
+  "dependencies": {
+    "@prisma/client": "6.19.3",
+    "bcryptjs": "3.0.3",
+    "html5-qrcode": "2.3.8",
+    "jose": "6.2.19",
+    "lucide-react": "1.87.0",
+    "next": "15.5.29",
+    "nodemailer": "8.0.2",
+    "qrcode": "1.5.4",
+    "react": "19.2.1",
+    "react-dom": "19.2.1",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.2",
+    "@types/bcryptjs": "3.0.0",
+    "@types/node": "24.0.0",
+    "@types/nodemailer": "6.4.17",
+    "@types/qrcode": "1.5.6",
+    "@types/react": "19.1.2",
+    "@types/react-dom": "19.1.2",
+    "embedded-postgres": "17.12.0-beta.19",
+    "prisma": "6.19.3",
+    "tsx": "4.23.15",
+    "typescript": "5.8.3",
+    "vitest": "4.1.12"
+  }
+}
