@@ -40,6 +40,7 @@ import {
 } from "@/lib/cancellations/service";
 import { generateUniqueReadableCode } from "@/lib/codes";
 import { getEnv } from "@/lib/env";
+import { detectImageType, readUploadedImage } from "@/lib/uploads/storage";
 import { setEmailTransportForTests } from "@/lib/email/mailer";
 import { runBaseSeed } from "../../prisma/seed";
 
@@ -661,6 +662,15 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
   });
 
   // ---------------------------------------------------------------- Segurança
+
+  it("Upload do painel aceita só imagens reais e não permite ler fora da pasta de uploads", async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+    expect(detectImageType(png)?.ext).toBe("png");
+    expect(detectImageType(Buffer.from([0xff, 0xd8, 0xff, 0xe0]))?.ext).toBe("jpg");
+    expect(detectImageType(Buffer.from("isto nao eh uma imagem png valida"))).toBeNull();
+    expect(await readUploadedImage("../package.json")).toBeNull();
+    expect(await readUploadedImage("..%2F.env")).toBeNull();
+  });
 
   it("Segredo AUTH_SECRET é obrigatório e não pode ser o de exemplo fora do desenvolvimento", () => {
     const original = { APP_ENV: process.env.APP_ENV, AUTH_SECRET: process.env.AUTH_SECRET };
