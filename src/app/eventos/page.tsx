@@ -1,13 +1,13 @@
 import Link from "next/link";
 import { EventStatus } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { formatCentsBRL, formatDateTimeBR } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
 export default async function EventosPage() {
-  await releaseExpiredReservations();
+  await releaseExpiredReservationsThrottled();
   const events = await prisma.event.findMany({
     where: { status: { in: [EventStatus.PUBLISHED, EventStatus.DRAFT, EventStatus.CLOSED] } },
     orderBy: [{ status: "asc" }, { startsAt: "asc" }],

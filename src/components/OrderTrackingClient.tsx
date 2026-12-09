@@ -86,6 +86,8 @@ export function OrderTrackingClient({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [simulating, setSimulating] = useState(false);
+  const [regenerating, setRegenerating] = useState(false);
+  const [pixError, setPixError] = useState<string | null>(null);
 
   const loadOrder = useCallback(async () => {
     try {
@@ -121,6 +123,23 @@ export function OrderTrackingClient({
       setTimeout(() => setCopied(false), 2500);
     } catch {
       setCopied(false);
+    }
+  }
+
+  async function regeneratePix() {
+    setRegenerating(true);
+    setPixError(null);
+    try {
+      const res = await fetch(`/api/orders/${orderId}/pix`, { method: "POST" });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setPixError(d.error || "Não foi possível gerar o Pix agora. Tente novamente em instantes.");
+      }
+      await loadOrder();
+    } catch {
+      setPixError("Erro de conexão ao gerar o Pix.");
+    } finally {
+      setRegenerating(false);
     }
   }
 
@@ -190,6 +209,24 @@ export function OrderTrackingClient({
           </strong>
         </div>
       </div>
+
+      {isPending && !pix?.pixQrCode && (
+        <div className="alert" style={{ display: "grid", gap: "12px" }}>
+          <span>
+            Seus itens estão reservados, mas a cobrança Pix ainda não foi gerada. Toque no botão para gerar
+            o Pix antes que a reserva expire.
+          </span>
+          {pixError && <span role="alert">{pixError}</span>}
+          <button
+            type="button"
+            className="btn btn-gold"
+            onClick={regeneratePix}
+            disabled={regenerating}
+          >
+            {regenerating ? "Gerando Pix..." : "Gerar Pix"}
+          </button>
+        </div>
+      )}
 
       {isPending && pix?.pixQrCode && (
         <div

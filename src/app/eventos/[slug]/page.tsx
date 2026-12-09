@@ -2,7 +2,7 @@ import { notFound } from "next/navigation";
 import { EventStatus } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { getCurrentSessionUser } from "@/lib/auth/session";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { getOperationalGuards } from "@/lib/settings/settings";
 import { formatDateTimeBR } from "@/lib/format";
 import { EventTicketCheckout } from "@/components/EventTicketCheckout";
@@ -15,7 +15,7 @@ export default async function EventDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  await releaseExpiredReservations();
+  await releaseExpiredReservationsThrottled();
 
   const [event, sessionUser, guards] = await Promise.all([
     prisma.event.findUnique({

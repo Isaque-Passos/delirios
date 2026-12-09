@@ -1,6 +1,6 @@
 import { ProductStatus } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { getOperationalGuards } from "@/lib/settings/settings";
 import { handleRouteError, jsonOk } from "@/lib/http/api-utils";
 
@@ -8,7 +8,7 @@ export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await releaseExpiredReservations();
+    await releaseExpiredReservationsThrottled();
     const guards = await getOperationalGuards();
 
     const products = await prisma.product.findMany({

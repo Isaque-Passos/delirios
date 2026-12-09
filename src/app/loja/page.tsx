@@ -1,14 +1,14 @@
 import Link from "next/link";
 import { ProductStatus } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { formatCentsBRL } from "@/lib/format";
 import { getOperationalGuards } from "@/lib/settings/settings";
 
 export const dynamic = "force-dynamic";
 
 export default async function LojaPage() {
-  await releaseExpiredReservations();
+  await releaseExpiredReservationsThrottled();
   const [guards, products] = await Promise.all([
     getOperationalGuards(),
     prisma.product.findMany({
