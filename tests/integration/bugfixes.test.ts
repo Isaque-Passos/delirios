@@ -428,6 +428,48 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
     expect((await prisma.productVariant.findUniqueOrThrow({ where: { id: variant.id } })).stockAvailable).toBe(4);
   });
 
+  it("(10) Ingresso reembolsado e não usado volta à venda no lote; ingresso usado não volta", async () => {
+    const { order, cancellation } = await paidTicketOrderWithCancellation();
+    const lotId = (await prisma.ticket.findFirstOrThrow({ where: { orderId: order.id } })).ticketLotId;
+    expect((await prisma.ticketLot.findUniqueOrThrow({ where: { id: lotId } })).quantitySold).toBe(2);
+
+    // Um dos dois ingressos já entrou na portaria
+    const [usedTicket] = await prisma.ticket.findMany({ where: { orderId: order.id } });
+    await prisma.ticket.update({
+      where: { id: usedTicket.id },
+      data: { status: TicketStatus.USED, usedAt: new Date() },
+    });
+
+    await decideCancellationAndRefund({
+      cancellationRequestId: cancellation.id,
+      adminUserId,
+      adminRole: UserRole.ADMIN,
+      decision: "APPROVE_WITH_REFUND",
+      adminDecisionNote: "Aprovado com ingresso usado",
+      allowUsedTicketOverride: true,
+    });
+
+    const lot = await prisma.ticketLot.findUniqueOrThrow({ where: { id: lotId } });
+    expect(lot.quantitySold).toBe(1);
+
+    // A vaga devolvida pode ser comprada por outra pessoa
+    const event = await prisma.event.findFirstOrThrow({ where: { ticketLots: { some: { id: lotId } } } });
+    await prisma.ticketLot.update({ where: { id: lotId }, data: { quantityTotal: 2 } });
+    await prisma.event.update({ where: { id: event.id }, data: { totalCapacity: 2 } });
+    const resale = await createTicketOrder({
+      authenticatedUserId: null,
+      buyerName: "Novo Comprador",
+      buyerEmail: "novo@teste.local",
+      eventId: event.id,
+      items: [{ ticketLotId: lotId, quantity: 1 }],
+    });
+    expect(resale.order.status).toBe(OrderStatus.PENDING_PAYMENT);
+
+    // Sincronizar de novo não devolve a mesma vaga duas vezes
+    await syncProcessingRefunds();
+    expect((await prisma.ticketLot.findUniqueOrThrow({ where: { id: lotId } })).quantitySold).toBe(1);
+  });
+
   // ---------------------------------------------------------------- Pagamentos Pix
 
   it("(4)(5) Aviso atrasado de Pix antigo não expira o pedido; segundo Pix pago é sinalizado; reembolso não apaga APPROVED", async () => {

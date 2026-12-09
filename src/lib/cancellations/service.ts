@@ -9,7 +9,7 @@ import {
   TicketStatus,
   UserRole,
 } from "@prisma/client";
-import { lockOrderRow, lockProductVariantRows, prisma, type DbTx } from "@/lib/db/prisma";
+import { lockOrderRow, lockProductVariantRows, lockTicketLotRows, prisma, type DbTx } from "@/lib/db/prisma";
 import { recordAuditLog } from "@/lib/audit/audit";
 import { resolvePixPaymentGateway, type CreateRefundResult } from "@/lib/payments/provider";
 
@@ -387,7 +387,8 @@ export async function sendRefundToProviderAndApply(params: {
 
 /**
  * Grava o resultado de um reembolso e aplica os efeitos no pedido conforme a origem:
- * - Reembolso de cancelamento: invalida ingressos, atualiza pedido e solicitação.
+ * - Reembolso de cancelamento: invalida ingressos (os não usados voltam à venda no lote),
+ *   atualiza pedido e solicitação.
  * - Reembolso de reconciliação (pagamento tardio): pedido vai para REFUNDED quando aprovado.
  * - Reembolso de pagamento duplicado (pedido já pago por outra cobrança): o pedido não muda.
  * Deve ser chamada dentro de transação; bloqueia a linha do pedido.
@@ -424,6 +425,26 @@ export async function applyRefundOutcomeTx(
 
   if (input.status !== RefundStatus.FAILED) {
     if (current.cancellationRequestId) {
+      // Ingressos ainda não usados devolvem a vaga ao lote para voltar à venda.
+      // Ingresso já usado na portaria não volta (a pessoa já entrou no evento).
+      const unusedTickets = await tx.ticket.findMany({
+        where: { orderId: order.id, status: TicketStatus.VALID },
+        select: { ticketLotId: true },
+      });
+      const returnedPerLot = new Map<string, number>();
+      for (const t of unusedTickets) {
+        returnedPerLot.set(t.ticketLotId, (returnedPerLot.get(t.ticketLotId) ?? 0) + 1);
+      }
+      if (returnedPerLot.size > 0) {
+        await lockTicketLotRows(tx, [...returnedPerLot.keys()]);
+        for (const [ticketLotId, quantity] of returnedPerLot) {
+          await tx.ticketLot.update({
+            where: { id: ticketLotId },
+            data: { quantitySold: { decrement: quantity } },
+          });
+        }
+      }
+
       await tx.ticket.updateMany({
         where: {
           orderId: order.id,
