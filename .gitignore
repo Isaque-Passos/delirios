@@ -16,7 +16,9 @@ coverage/
 playwright-report/
 test-results/
 .embedded-pg/
-uploads/
+# Só a pasta de uploads da raiz (um padrão "uploads/" também ignorava
+# src/app/api/admin/uploads e src/lib/uploads, que nunca chegavam ao repositório)
+/uploads/
 next-env.d.ts
 *.tsbuildinfo
 

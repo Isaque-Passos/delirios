@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { ProductStatus } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { ProductDetailClient } from "@/components/ProductDetailClient";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +12,7 @@ export default async function ProductDetailPage({
   params: Promise<{ slug: string }>;
 }) {
   const { slug } = await params;
-  await releaseExpiredReservations();
+  await releaseExpiredReservationsThrottled();
 
   const product = await prisma.product.findUnique({
     where: { slug },

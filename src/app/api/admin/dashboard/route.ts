@@ -1,7 +1,14 @@
-import { OrderStatus, RefundStatus, SupportStatus, TicketStatus, UserRole } from "@prisma/client";
+import {
+  OrderStatus,
+  PaymentAttemptStatus,
+  RefundStatus,
+  SupportStatus,
+  TicketStatus,
+  UserRole,
+} from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { requireRole } from "@/lib/auth/session";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { getSiteSettings } from "@/lib/settings/settings";
 import { handleRouteError, jsonOk } from "@/lib/http/api-utils";
 
@@ -10,7 +17,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     await requireRole([UserRole.ADMIN]);
-    await releaseExpiredReservations();
+    await releaseExpiredReservationsThrottled();
 
     const [
       ticketsSoldCount,
@@ -103,8 +110,61 @@ export async function GET() {
       getSiteSettings(),
     ]);
 
+    // Pedidos pagos com mais de uma cobrança Pix aprovada (cliente pagou duas vezes)
+    const duplicateGroups = await prisma.paymentAttempt.groupBy({
+      by: ["orderId"],
+      where: { status: PaymentAttemptStatus.APPROVED, order: { status: OrderStatus.PAID } },
+      _count: { id: true },
+      having: { id: { _count: { gt: 1 } } },
+    });
+    const duplicateOrders = duplicateGroups.length
+      ? await prisma.order.findMany({
+          where: { id: { in: duplicateGroups.map((g) => g.orderId) } },
+          select: {
+            id: true,
+            code: true,
+            buyerNameSnapshot: true,
+            paymentAttempts: {
+              where: { status: PaymentAttemptStatus.APPROVED },
+              orderBy: [{ approvedAt: "asc" }, { createdAt: "asc" }],
+              select: {
+                id: true,
+                amountCents: true,
+                approvedAt: true,
+                refunds: { select: { status: true } },
+              },
+            },
+          },
+        })
+      : [];
+    const duplicatePayments = duplicateOrders.flatMap((order) =>
+      order.paymentAttempts
+        .slice(1)
+        .filter(
+          (attempt) =>
+            !attempt.refunds.some(
+              (r) => r.status === RefundStatus.APPROVED || r.status === RefundStatus.PROCESSING
+            )
+        )
+        .map((attempt) => ({
+          orderId: order.id,
+          orderCode: order.code,
+          buyerName: order.buyerNameSnapshot,
+          paymentAttemptId: attempt.id,
+          amountCents: attempt.amountCents,
+          approvedAt: attempt.approvedAt,
+        }))
+    );
+
+    const processingRefundsCount = await prisma.refund.count({
+      where: { status: RefundStatus.PROCESSING },
+    });
+
     return jsonOk({
+      duplicatePayments,
       metrics: {
+        processingRefundsCount,
+        duplicatePaymentsCount: duplicatePayments.length,
         ticketsSold: ticketsSoldCount,
         paidOrders: paidOrdersAgg._count.id,
         grossRevenueCents: paidOrdersAgg._sum.totalCents ?? 0,

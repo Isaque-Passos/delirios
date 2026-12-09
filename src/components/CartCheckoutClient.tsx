@@ -159,6 +159,12 @@ export function CartCheckoutClient({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.orderId) {
+          // Reserva feita, Pix pendente: leva o comprador ao pedido para gerar o Pix de novo
+          clearProvisionalCart();
+          router.push(`/pedidos/${data.orderId}`);
+          return;
+        }
         setError(data.error || "Não foi possível finalizar o pedido.");
         await refreshCatalog();
         return;

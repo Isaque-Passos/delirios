@@ -1,11 +1,11 @@
-import { UserRole } from "@prisma/client";
+import { OrderStatus, ReservationStatus, UserRole } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import {
   getCurrentSessionUser,
   readOrderCapabilities,
   verifyOrderTokenMatchesHash,
 } from "@/lib/auth/session";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseOrderReservationById } from "@/lib/payments/service";
 import { generateTicketQrDataUrl } from "@/lib/tickets/service";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/http/api-utils";
 
@@ -33,8 +33,20 @@ export async function GET(
   context: { params: Promise<{ id: string }> }
 ) {
   try {
-    await releaseExpiredReservations();
     const { id } = await context.params;
+
+    // Libera apenas a reserva DESTE pedido se já venceu, em vez de varrer todos os pedidos a cada consulta (polling de 4 s)
+    const snapshot = await prisma.order.findUnique({
+      where: { id },
+      select: { status: true, reservationExpiresAt: true },
+    });
+    if (
+      snapshot?.status === OrderStatus.PENDING_PAYMENT &&
+      snapshot.reservationExpiresAt &&
+      snapshot.reservationExpiresAt <= new Date()
+    ) {
+      await releaseOrderReservationById(id, ReservationStatus.EXPIRED, OrderStatus.EXPIRED);
+    }
 
     const order = await prisma.order.findUnique({
       where: { id },

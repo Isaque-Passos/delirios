@@ -1,4 +1,5 @@
 import { execSync, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { startEmbeddedPostgres } from "./embedded-pg-helper";
 
 async function main() {
@@ -16,7 +17,8 @@ async function main() {
     PAYMENT_MODE: process.env.PAYMENT_MODE ?? "homologation",
     EMAIL_MODE: process.env.EMAIL_MODE ?? "outbox",
     APP_BASE_URL: process.env.APP_BASE_URL ?? "http://localhost:3100",
-    AUTH_SECRET: process.env.AUTH_SECRET ?? "dev-homologation-secret-atletica-delirio-local-32",
+    // Sem AUTH_SECRET definido, gera um segredo aleatório só para esta execução local
+    AUTH_SECRET: process.env.AUTH_SECRET ?? randomBytes(32).toString("hex"),
   };
 
   execSync("npx prisma migrate deploy", { env, stdio: "inherit" });

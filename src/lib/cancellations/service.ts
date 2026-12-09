@@ -3,14 +3,15 @@ import {
   InventoryMovementType,
   OrderStatus,
   OrderType,
+  PaymentAttemptStatus,
   PhysicalReturnStatus,
   RefundStatus,
   TicketStatus,
   UserRole,
 } from "@prisma/client";
-import { lockOrderRow, lockProductVariantRows, prisma } from "@/lib/db/prisma";
+import { lockOrderRow, lockProductVariantRows, lockTicketLotRows, prisma, type DbTx } from "@/lib/db/prisma";
 import { recordAuditLog } from "@/lib/audit/audit";
-import { resolvePixPaymentGateway } from "@/lib/payments/provider";
+import { resolvePixPaymentGateway, type CreateRefundResult } from "@/lib/payments/provider";
 
 export class CancellationDomainError extends Error {
   status: number;
@@ -157,7 +158,7 @@ export async function decideCancellationAndRefund(params: {
     });
   }
 
-  // Passo 1 (transacional): validar regras, bloquear pedido/pagamento e criar registro Refund idempotente
+  // Passo 1 (transacional): validar regras, bloquear pedido/pagamento e criar (ou retomar) o registro Refund
   const prep = await prisma.$transaction(async (tx) => {
     const req = await tx.cancellationRequest.findUnique({
       where: { id: params.cancellationRequestId },
@@ -166,15 +167,36 @@ export async function decideCancellationAndRefund(params: {
 
     await lockOrderRow(tx, req.orderId);
 
+    // Relê a solicitação já com o pedido bloqueado para evitar decisões concorrentes
+    const lockedReq = await tx.cancellationRequest.findUniqueOrThrow({ where: { id: req.id } });
+
     const order = await tx.order.findUnique({
-      where: { id: req.orderId },
+      where: { id: lockedReq.orderId },
       include: {
         tickets: true,
         paymentAttempts: { orderBy: { createdAt: "desc" } },
-        refunds: true,
+        refunds: { orderBy: { createdAt: "desc" } },
       },
     });
     if (!order) throw new CancellationDomainError("Pedido não encontrado.", 404);
+
+    const existingFinishedRefund = order.refunds.find(
+      (r) =>
+        r.cancellationRequestId === lockedReq.id &&
+        (r.status === RefundStatus.APPROVED || r.status === RefundStatus.PROCESSING)
+    );
+    if (existingFinishedRefund) {
+      return {
+        kind: "REUSED" as const,
+        cancellation: lockedReq,
+        refund: existingFinishedRefund,
+      };
+    }
+
+    // APPROVED continua aceito para permitir nova tentativa depois de um reembolso que falhou
+    if (!APPROVABLE_CANCELLATION_STATUSES.includes(lockedReq.status)) {
+      throw new CancellationDomainError("Solicitação já finalizada.", 409);
+    }
 
     if (
       order.tickets.some((t) => t.status === TicketStatus.USED) &&
@@ -186,43 +208,46 @@ export async function decideCancellationAndRefund(params: {
       );
     }
 
-    const existingActiveRefund = order.refunds.find(
-      (r) =>
-        r.status === RefundStatus.APPROVED ||
-        r.status === RefundStatus.PROCESSING ||
-        r.status === RefundStatus.PENDING
-    );
-    if (existingActiveRefund) {
-      return {
-        alreadyExists: true as const,
-        cancellation: req,
-        refund: existingActiveRefund,
-        providerPaymentId: null as string | null,
-      };
-    }
-
-    const approvedPayment = order.paymentAttempts.find((p) => p.status === "APPROVED");
-    if (!approvedPayment || !approvedPayment.providerPaymentId) {
-      throw new CancellationDomainError("Nenhum pagamento aprovado encontrado para reembolsar.", 409);
-    }
-
-    const now = new Date();
     const updatedReq = await tx.cancellationRequest.update({
-      where: { id: req.id },
+      where: { id: lockedReq.id },
       data: {
         status: CancellationStatus.APPROVED,
         adminDecisionNote: note,
         decidedByUserId: params.adminUserId,
-        decidedAt: now,
+        decidedAt: new Date(),
       },
     });
 
+    // Reembolso criado mas sem confirmação do provedor (ex.: queda do servidor): reenvia com a MESMA chave idempotente
+    const pendingRefund = order.refunds.find(
+      (r) => r.cancellationRequestId === lockedReq.id && r.status === RefundStatus.PENDING
+    );
+    if (pendingRefund) {
+      const attempt = order.paymentAttempts.find((p) => p.id === pendingRefund.paymentAttemptId);
+      if (!attempt?.providerPaymentId) {
+        throw new CancellationDomainError("Pagamento do reembolso pendente não localizado.", 409);
+      }
+      return {
+        kind: "SEND" as const,
+        cancellation: updatedReq,
+        refund: pendingRefund,
+        providerPaymentId: attempt.providerPaymentId,
+      };
+    }
+
+    const approvedPayment = order.paymentAttempts.find(
+      (p) => p.status === PaymentAttemptStatus.APPROVED
+    );
+    if (!approvedPayment || !approvedPayment.providerPaymentId) {
+      throw new CancellationDomainError("Nenhum pagamento aprovado encontrado para reembolsar.", 409);
+    }
+
     const refund = await tx.refund.create({
       data: {
-        cancellationRequestId: req.id,
+        cancellationRequestId: lockedReq.id,
         orderId: order.id,
         paymentAttemptId: approvedPayment.id,
-        idempotencyKey: `delirio-ref-${approvedPayment.id}`,
+        idempotencyKey: await nextRefundIdempotencyKey(tx, approvedPayment.id, "delirio-ref"),
         amountCents: approvedPayment.amountCents,
         status: RefundStatus.PENDING,
         initiatedByUserId: params.adminUserId,
@@ -230,15 +255,14 @@ export async function decideCancellationAndRefund(params: {
     });
 
     return {
-      alreadyExists: false as const,
+      kind: "SEND" as const,
       cancellation: updatedReq,
       refund,
       providerPaymentId: approvedPayment.providerPaymentId,
-      orderId: order.id,
     };
   });
 
-  if (prep.alreadyExists) {
+  if (prep.kind === "REUSED") {
     return {
       cancellation: prep.cancellation,
       refund: prep.refund,
@@ -246,102 +270,292 @@ export async function decideCancellationAndRefund(params: {
     };
   }
 
-  // Passo 2 (externo): chamar provedor com X-Idempotency-Key
+  const finalized = await sendRefundToProviderAndApply({
+    refundId: prep.refund.id,
+    providerPaymentId: prep.providerPaymentId,
+    amountCents: prep.refund.amountCents,
+    idempotencyKey: prep.refund.idempotencyKey,
+    actorUserId: params.adminUserId,
+    actorRole: params.adminRole,
+  });
+
+  const cancellation = await prisma.cancellationRequest.findUniqueOrThrow({
+    where: { id: prep.cancellation.id },
+  });
+
+  return {
+    cancellation,
+    refund: finalized,
+    reusedExistingRefund: false,
+  };
+}
+
+const APPROVABLE_CANCELLATION_STATUSES: CancellationStatus[] = [
+  CancellationStatus.REQUESTED,
+  CancellationStatus.UNDER_REVIEW,
+  CancellationStatus.APPROVED,
+];
+
+/**
+ * Gera a chave idempotente do reembolso. A primeira tentativa mantém o formato original
+ * (`<prefixo>-<paymentAttemptId>`); novas tentativas após falha recebem sufixo `-r2`, `-r3`...
+ * Sem isso, a restrição UNIQUE de Refund.idempotencyKey impedia qualquer nova tentativa.
+ */
+export async function nextRefundIdempotencyKey(
+  tx: DbTx,
+  paymentAttemptId: string,
+  prefix: string
+): Promise<string> {
+  const previous = await tx.refund.count({ where: { paymentAttemptId } });
+  return previous === 0 ? `${prefix}-${paymentAttemptId}` : `${prefix}-${paymentAttemptId}-r${previous + 1}`;
+}
+
+function toRefundStatus(status: CreateRefundResult["status"]): RefundStatus {
+  if (status === "APPROVED") return RefundStatus.APPROVED;
+  if (status === "FAILED") return RefundStatus.FAILED;
+  return RefundStatus.PROCESSING;
+}
+
+/**
+ * Envia o reembolso ao provedor e aplica o resultado localmente.
+ * - Falha na chamada ao provedor: marca o reembolso como FAILED (pode ser tentado de novo).
+ * - Falha ao gravar os efeitos locais DEPOIS que o provedor aceitou: o reembolso NÃO é marcado
+ *   como FAILED (o dinheiro já pode ter sido devolvido); fica PROCESSING com o ID do provedor para
+ *   que `syncProcessingRefunds` conclua os efeitos (ingressos, pedido, solicitação).
+ */
+export async function sendRefundToProviderAndApply(params: {
+  refundId: string;
+  providerPaymentId: string;
+  amountCents: number;
+  idempotencyKey: string;
+  actorUserId: string;
+  actorRole: UserRole;
+}) {
+  const gateway = resolvePixPaymentGateway();
+
+  let providerResult: CreateRefundResult;
   try {
-    const gateway = resolvePixPaymentGateway();
-    const providerResult = await gateway.createRefund({
-      providerPaymentId: prep.providerPaymentId!,
-      amountCents: prep.refund.amountCents,
-      idempotencyKey: prep.refund.idempotencyKey,
+    providerResult = await gateway.createRefund({
+      providerPaymentId: params.providerPaymentId,
+      amountCents: params.amountCents,
+      idempotencyKey: params.idempotencyKey,
     });
-
-    // Passo 3 (transacional): gravar resultado do reembolso, invalidar ingressos e atualizar pedido
-    // IMPORTANTE: NÃO devolve produto físico ao estoque vendável automaticamente!
-    const finalized = await prisma.$transaction(async (tx) => {
-      await lockOrderRow(tx, prep.orderId!);
-
-      const refundStatus =
-        providerResult.status === "APPROVED"
-          ? RefundStatus.APPROVED
-          : providerResult.status === "FAILED"
-          ? RefundStatus.FAILED
-          : RefundStatus.PROCESSING;
-
-      const updatedRefund = await tx.refund.update({
-        where: { id: prep.refund.id },
-        data: {
-          providerRefundId: providerResult.providerRefundId,
-          status: refundStatus,
-          rawResponseJson: providerResult.rawResponse as object,
-          confirmedAt: refundStatus === RefundStatus.APPROVED ? new Date() : null,
-        },
-      });
-
-      if (refundStatus !== RefundStatus.FAILED) {
-        await tx.ticket.updateMany({
-          where: {
-            orderId: prep.orderId!,
-            status: { in: [TicketStatus.VALID, TicketStatus.USED] },
-          },
-          data: { status: TicketStatus.REFUNDED },
-        });
-
-        await tx.order.update({
-          where: { id: prep.orderId! },
-          data: {
-            status:
-              refundStatus === RefundStatus.APPROVED
-                ? OrderStatus.REFUNDED
-                : OrderStatus.REFUND_REQUESTED,
-          },
-        });
-
-        await tx.cancellationRequest.update({
-          where: { id: prep.cancellation.id },
-          data: {
-            status:
-              refundStatus === RefundStatus.APPROVED
-                ? CancellationStatus.COMPLETED
-                : CancellationStatus.APPROVED,
-          },
-        });
-      }
-
-      await recordAuditLog(
-        {
-          actorUserId: params.adminUserId,
-          actorRole: params.adminRole,
-          action: "REFUND_PROCESSED",
-          entityType: "Refund",
-          entityId: updatedRefund.id,
-          summary: `Reembolso ${updatedRefund.status} para pedido ${prep.orderId}`,
-          metadata: {
-            providerRefundId: providerResult.providerRefundId,
-            amountCents: updatedRefund.amountCents,
-          },
-        },
-        tx
-      );
-
-      return updatedRefund;
-    });
-
-    return {
-      cancellation: prep.cancellation,
-      refund: finalized,
-      reusedExistingRefund: false,
-    };
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erro ao processar reembolso";
     const failedRefund = await prisma.refund.update({
-      where: { id: prep.refund.id },
+      where: { id: params.refundId },
       data: {
         status: RefundStatus.FAILED,
         errorMessage: message.slice(0, 400),
       },
     });
-    throw new CancellationDomainError(`Falha ao comunicar reembolso ao provedor: ${failedRefund.errorMessage}`, 502);
+    throw new CancellationDomainError(
+      `Falha ao comunicar reembolso ao provedor: ${failedRefund.errorMessage}`,
+      502
+    );
   }
+
+  try {
+    return await prisma.$transaction((tx) =>
+      applyRefundOutcomeTx(tx, {
+        refundId: params.refundId,
+        status: toRefundStatus(providerResult.status),
+        providerRefundId: providerResult.providerRefundId,
+        rawResponse: providerResult.rawResponse,
+        actorUserId: params.actorUserId,
+        actorRole: params.actorRole,
+      })
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Erro ao gravar reembolso";
+    await prisma.refund
+      .update({
+        where: { id: params.refundId },
+        data: {
+          status: RefundStatus.PROCESSING,
+          providerRefundId: providerResult.providerRefundId,
+          errorMessage: `Provedor aceitou o reembolso, mas a atualização local falhou: ${message}`.slice(0, 400),
+        },
+      })
+      .catch(() => undefined);
+    throw new CancellationDomainError(
+      "O reembolso foi enviado ao provedor, mas houve falha ao atualizar o pedido. Use \"Sincronizar reembolsos\" no painel para concluir.",
+      500
+    );
+  }
+}
+
+/**
+ * Grava o resultado de um reembolso e aplica os efeitos no pedido conforme a origem:
+ * - Reembolso de cancelamento: invalida ingressos (os não usados voltam à venda no lote),
+ *   atualiza pedido e solicitação.
+ * - Reembolso de reconciliação (pagamento tardio): pedido vai para REFUNDED quando aprovado.
+ * - Reembolso de pagamento duplicado (pedido já pago por outra cobrança): o pedido não muda.
+ * Deve ser chamada dentro de transação; bloqueia a linha do pedido.
+ */
+export async function applyRefundOutcomeTx(
+  tx: DbTx,
+  input: {
+    refundId: string;
+    status: RefundStatus;
+    providerRefundId: string | null;
+    rawResponse?: Record<string, unknown>;
+    actorUserId: string | null;
+    actorRole: UserRole | null;
+  }
+) {
+  const current = await tx.refund.findUniqueOrThrow({ where: { id: input.refundId } });
+  await lockOrderRow(tx, current.orderId);
+
+  const order = await tx.order.findUniqueOrThrow({
+    where: { id: current.orderId },
+    include: { paymentAttempts: { where: { status: PaymentAttemptStatus.APPROVED } } },
+  });
+
+  const updatedRefund = await tx.refund.update({
+    where: { id: current.id },
+    data: {
+      providerRefundId: input.providerRefundId ?? current.providerRefundId,
+      status: input.status,
+      rawResponseJson: input.rawResponse ? (input.rawResponse as object) : undefined,
+      confirmedAt: input.status === RefundStatus.APPROVED ? new Date() : null,
+      errorMessage: input.status === RefundStatus.FAILED ? current.errorMessage ?? "Reembolso recusado pelo provedor" : null,
+    },
+  });
+
+  if (input.status !== RefundStatus.FAILED) {
+    if (current.cancellationRequestId) {
+      // Ingressos ainda não usados devolvem a vaga ao lote para voltar à venda.
+      // Ingresso já usado na portaria não volta (a pessoa já entrou no evento).
+      const unusedTickets = await tx.ticket.findMany({
+        where: { orderId: order.id, status: TicketStatus.VALID },
+        select: { ticketLotId: true },
+      });
+      const returnedPerLot = new Map<string, number>();
+      for (const t of unusedTickets) {
+        returnedPerLot.set(t.ticketLotId, (returnedPerLot.get(t.ticketLotId) ?? 0) + 1);
+      }
+      if (returnedPerLot.size > 0) {
+        await lockTicketLotRows(tx, [...returnedPerLot.keys()]);
+        for (const [ticketLotId, quantity] of returnedPerLot) {
+          await tx.ticketLot.update({
+            where: { id: ticketLotId },
+            data: { quantitySold: { decrement: quantity } },
+          });
+        }
+      }
+
+      await tx.ticket.updateMany({
+        where: {
+          orderId: order.id,
+          status: { in: [TicketStatus.VALID, TicketStatus.USED] },
+        },
+        data: { status: TicketStatus.REFUNDED },
+      });
+
+      await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status:
+            input.status === RefundStatus.APPROVED
+              ? OrderStatus.REFUNDED
+              : OrderStatus.REFUND_REQUESTED,
+        },
+      });
+
+      await tx.cancellationRequest.update({
+        where: { id: current.cancellationRequestId },
+        data: {
+          status:
+            input.status === RefundStatus.APPROVED
+              ? CancellationStatus.COMPLETED
+              : CancellationStatus.APPROVED,
+        },
+      });
+    } else if (
+      input.status === RefundStatus.APPROVED &&
+      order.status === OrderStatus.NEEDS_RECONCILIATION
+    ) {
+      await tx.order.update({
+        where: { id: order.id },
+        data: { status: OrderStatus.REFUNDED },
+      });
+    }
+  }
+
+  await recordAuditLog(
+    {
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: "REFUND_PROCESSED",
+      entityType: "Refund",
+      entityId: updatedRefund.id,
+      summary: `Reembolso ${updatedRefund.status} para pedido ${order.code}`,
+      metadata: {
+        providerRefundId: updatedRefund.providerRefundId,
+        amountCents: updatedRefund.amountCents,
+      },
+    },
+    tx
+  );
+
+  return updatedRefund;
+}
+
+/**
+ * Consulta no provedor os reembolsos que ficaram "em processamento" e conclui os que mudaram.
+ * Chamada pelo painel (Sincronizar reembolsos) e pelo webhook de pagamento.
+ */
+export async function syncProcessingRefunds(params: {
+  orderId?: string;
+  actorUserId?: string | null;
+  actorRole?: UserRole | null;
+} = {}) {
+  const gateway = resolvePixPaymentGateway();
+  const pending = await prisma.refund.findMany({
+    where: {
+      status: RefundStatus.PROCESSING,
+      providerRefundId: { not: null },
+      ...(params.orderId ? { orderId: params.orderId } : {}),
+    },
+    include: { paymentAttempt: { select: { providerPaymentId: true } } },
+    orderBy: { createdAt: "asc" },
+    take: 50,
+  });
+
+  const summary = { checked: 0, approved: 0, failed: 0, stillProcessing: 0, errors: 0 };
+  if (!gateway.fetchRefund) return summary;
+
+  for (const refund of pending) {
+    if (!refund.paymentAttempt.providerPaymentId || !refund.providerRefundId) continue;
+    summary.checked += 1;
+    try {
+      const result = await gateway.fetchRefund({
+        providerPaymentId: refund.paymentAttempt.providerPaymentId,
+        providerRefundId: refund.providerRefundId,
+      });
+      const status = toRefundStatus(result.status);
+      // Aplica também quando continua PROCESSING, para concluir efeitos locais que falharam antes
+      await prisma.$transaction((tx) =>
+        applyRefundOutcomeTx(tx, {
+          refundId: refund.id,
+          status,
+          providerRefundId: result.providerRefundId,
+          rawResponse: result.rawResponse,
+          actorUserId: params.actorUserId ?? null,
+          actorRole: params.actorRole ?? null,
+        })
+      );
+      if (status === RefundStatus.APPROVED) summary.approved += 1;
+      else if (status === RefundStatus.FAILED) summary.failed += 1;
+      else summary.stillProcessing += 1;
+    } catch (err) {
+      summary.errors += 1;
+      console.error("[REFUND SYNC]", refund.id, err);
+    }
+  }
+
+  return summary;
 }
 
 /**
@@ -360,6 +574,14 @@ export async function processPhysicalReturnRestock(params: {
   }
 
   return prisma.$transaction(async (tx) => {
+    const found = await tx.cancellationRequest.findUnique({
+      where: { id: params.cancellationRequestId },
+      select: { orderId: true },
+    });
+    if (!found) throw new CancellationDomainError("Solicitação não encontrada.", 404);
+    // Bloqueia o pedido para que dois cliques simultâneos não devolvam o item ao estoque duas vezes
+    await lockOrderRow(tx, found.orderId);
+
     const req = await tx.cancellationRequest.findUnique({
       where: { id: params.cancellationRequestId },
       include: { order: { include: { items: true } } },
@@ -370,6 +592,16 @@ export async function processPhysicalReturnRestock(params: {
     }
     if (req.physicalReturnStatus === PhysicalReturnStatus.RESTOCKED) {
       throw new CancellationDomainError("Devolução física já foi reintegrada ao estoque.", 409);
+    }
+    // Só existe devolução física depois que o cancelamento foi aprovado
+    if (
+      req.status !== CancellationStatus.APPROVED &&
+      req.status !== CancellationStatus.COMPLETED
+    ) {
+      throw new CancellationDomainError(
+        "Registre a devolução física somente após aprovar o cancelamento do pedido.",
+        409
+      );
     }
 
     if (params.action === "RESTOCKED") {

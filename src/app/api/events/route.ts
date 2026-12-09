@@ -1,13 +1,13 @@
 import { EventStatus } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { handleRouteError, jsonOk } from "@/lib/http/api-utils";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
   try {
-    await releaseExpiredReservations();
+    await releaseExpiredReservationsThrottled();
     const events = await prisma.event.findMany({
       where: { status: { in: [EventStatus.PUBLISHED, EventStatus.DRAFT, EventStatus.CLOSED] } },
       orderBy: [{ status: "asc" }, { startsAt: "asc" }, { createdAt: "desc" }],

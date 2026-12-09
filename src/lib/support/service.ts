@@ -5,7 +5,7 @@ import {
   UserRole,
 } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { generateReadableCode } from "@/lib/codes";
+import { generateUniqueReadableCode } from "@/lib/codes";
 import { normalizeEmail } from "@/lib/auth/session";
 import { recordAuditLog } from "@/lib/audit/audit";
 
@@ -38,7 +38,9 @@ export async function createSupportTicket(params: {
 
   const ticket = await prisma.supportTicket.create({
     data: {
-      protocol: generateReadableCode("SUP"),
+      protocol: await generateUniqueReadableCode("SUP", async (candidate) =>
+        Boolean(await prisma.supportTicket.findUnique({ where: { protocol: candidate }, select: { id: true } }))
+      ),
       orderId: params.orderId ?? null,
       userId: params.userId ?? null,
       requesterName: params.requesterName.trim(),

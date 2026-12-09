@@ -1,6 +1,6 @@
 import { prisma } from "@/lib/db/prisma";
 import { requireSessionUser } from "@/lib/auth/session";
-import { releaseExpiredReservations } from "@/lib/payments/service";
+import { releaseExpiredReservationsThrottled } from "@/lib/payments/service";
 import { generateTicketQrDataUrl } from "@/lib/tickets/service";
 import { handleRouteError, jsonOk } from "@/lib/http/api-utils";
 
@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     const user = await requireSessionUser();
-    await releaseExpiredReservations();
+    await releaseExpiredReservationsThrottled();
 
     const orders = await prisma.order.findMany({
       where: { userId: user.id },

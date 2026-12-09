@@ -19,9 +19,10 @@ import {
 import { getEnv } from "@/lib/env";
 import { recordAuditLog } from "@/lib/audit/audit";
 import { generateOpaqueToken } from "@/lib/auth/session";
-import { generateReadableCode } from "@/lib/codes";
+import { generateUniqueReadableCode } from "@/lib/codes";
 import { formatCentsBRL } from "@/lib/format";
 import { sendTransactionalEmail } from "@/lib/email/mailer";
+import { syncProcessingRefunds } from "@/lib/cancellations/service";
 import {
   PixGatewayAmbiguousError,
   resolvePixPaymentGateway,
@@ -74,6 +75,37 @@ export async function releaseExpiredReservations(now = new Date()): Promise<numb
     if (didRelease) releasedCount += 1;
   }
   return releasedCount;
+}
+
+const RELEASE_THROTTLE_MS = 30_000;
+const releaseThrottleState = globalThis as unknown as {
+  __delirioLastRelease?: number;
+  __delirioReleaseInFlight?: Promise<number> | null;
+};
+
+/**
+ * Versão para páginas e consultas públicas: roda a limpeza no máximo uma vez a cada 30 s por
+ * processo e compartilha a execução em andamento entre requisições simultâneas. Evita que cada
+ * visualização dispare até 50 transações em dias de abertura de lote. O checkout continua
+ * chamando `releaseExpiredReservations()` diretamente para liberar estoque na hora.
+ */
+export async function releaseExpiredReservationsThrottled(): Promise<number> {
+  const now = Date.now();
+  if (releaseThrottleState.__delirioReleaseInFlight) {
+    return releaseThrottleState.__delirioReleaseInFlight;
+  }
+  if (
+    releaseThrottleState.__delirioLastRelease &&
+    now - releaseThrottleState.__delirioLastRelease < RELEASE_THROTTLE_MS
+  ) {
+    return 0;
+  }
+  releaseThrottleState.__delirioLastRelease = now;
+  const run = releaseExpiredReservations().finally(() => {
+    releaseThrottleState.__delirioReleaseInFlight = null;
+  });
+  releaseThrottleState.__delirioReleaseInFlight = run;
+  return run;
 }
 
 export async function releaseOrderReservationById(
@@ -581,6 +613,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
   }
 
   let shouldSendConfirmationEmail = false;
+  let refundSyncOrderId: string | null = null;
   let emailOrderData: {
     orderId: string;
     orderCode: string;
@@ -611,20 +644,54 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
       throw new PaymentDomainError("Valor incompatível com o pedido.", 422);
     }
 
+    // Relê a tentativa com o pedido bloqueado para decidir com o estado mais recente
+    const currentAttempt = await tx.paymentAttempt.findUniqueOrThrow({
+      where: { id: attemptLookup.id },
+    });
+    const wasApproved = currentAttempt.status === PaymentAttemptStatus.APPROVED;
+    // Um pagamento aprovado nunca "desaprova": avisos posteriores (ex.: refunded/charged_back,
+    // mapeados como ERROR) não podem apagar o APPROVED, senão o reembolso não encontra o pagamento.
+    const keepApproved = wasApproved && fetched.status !== PaymentAttemptStatus.APPROVED;
+    if (keepApproved) {
+      refundSyncOrderId = order.id;
+    }
+
     await tx.paymentAttempt.update({
       where: { id: attemptLookup.id },
       data: {
         providerPaymentId: fetched.providerPaymentId,
         receivingAccountId: fetched.receivingAccountId ?? attemptLookup.receivingAccountId,
-        status: fetched.status,
+        status: keepApproved ? PaymentAttemptStatus.APPROVED : fetched.status,
         rawStatusDetail: fetched.rawStatusDetail,
         lastCheckedAt: now,
-        approvedAt: fetched.status === PaymentAttemptStatus.APPROVED ? now : attemptLookup.approvedAt,
+        approvedAt:
+          fetched.status === PaymentAttemptStatus.APPROVED
+            ? currentAttempt.approvedAt ?? now
+            : currentAttempt.approvedAt,
       },
     });
 
     // Idempotência: pedido já está pago e com entregas/ingressos processados
     if (order.status === OrderStatus.PAID) {
+      if (fetched.status === PaymentAttemptStatus.APPROVED && !wasApproved) {
+        // Segunda cobrança Pix paga para o mesmo pedido: sinaliza para estorno no painel
+        await recordAuditLog(
+          {
+            actorUserId: order.userId,
+            action: "PAYMENT_DUPLICATE_APPROVED",
+            entityType: "Order",
+            entityId: order.id,
+            summary: `Cobrança Pix duplicada aprovada para o pedido já pago ${order.code}; estornar no painel`,
+            metadata: {
+              paymentAttemptId: currentAttempt.id,
+              providerPaymentId: fetched.providerPaymentId,
+              amountCents: fetched.amountCents,
+            },
+          },
+          tx
+        );
+        return { orderStatus: OrderStatus.PAID, note: "DUPLICATE_PAYMENT" as const };
+      }
       return { orderStatus: OrderStatus.PAID, note: "ALREADY_PAID" as const };
     }
 
@@ -633,6 +700,16 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
     }
 
     if (fetched.status === PaymentAttemptStatus.EXPIRED) {
+      // Só a cobrança mais recente pode expirar o pedido: o aviso atrasado de uma cobrança
+      // antiga não pode derrubar um pedido que está sendo pago por uma cobrança nova.
+      const latestAttempt = await tx.paymentAttempt.findFirst({
+        where: { orderId: order.id },
+        orderBy: { createdAt: "desc" },
+        select: { id: true },
+      });
+      if (latestAttempt?.id !== currentAttempt.id) {
+        return { orderStatus: order.status, note: "STALE_ATTEMPT_EXPIRED" as const };
+      }
       if (order.status === OrderStatus.PENDING_PAYMENT) {
         const activeReservations = order.reservations.filter((r) => r.status === ReservationStatus.ACTIVE);
         await releaseActiveReservationsTx(tx, order.id, activeReservations, ReservationStatus.EXPIRED, now);
@@ -725,7 +802,9 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
         });
 
         for (let i = 0; i < item.quantity; i += 1) {
-          const code = generateReadableCode("DL");
+          const code = await generateUniqueReadableCode("DL", async (candidate) =>
+            Boolean(await tx.ticket.findUnique({ where: { code: candidate }, select: { id: true } }))
+          );
           const qrSecretToken = generateOpaqueToken(24);
           await tx.ticket.create({
             data: {
@@ -820,6 +899,13 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
     shouldSendConfirmationEmail = true;
     return { orderStatus: OrderStatus.PAID, note: "CONFIRMED" as const };
   });
+
+  // Aviso de pagamento já aprovado que mudou no provedor (ex.: reembolso concluído): conclui reembolsos pendentes
+  if (refundSyncOrderId) {
+    await syncProcessingRefunds({ orderId: refundSyncOrderId }).catch((err) => {
+      console.error("[REFUND SYNC VIA WEBHOOK]", err);
+    });
+  }
 
   if (shouldSendConfirmationEmail && emailOrderData !== null) {
     const info = emailOrderData as {

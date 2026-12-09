@@ -1,3 +1,4 @@
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
   getCurrentSessionUser,
@@ -5,7 +6,7 @@ import {
   grantOrderCapabilityCookie,
 } from "@/lib/auth/session";
 import { checkRateLimit } from "@/lib/audit/audit";
-import { createProductOrder } from "@/lib/orders/service";
+import { createProductOrder, OrderPaymentSetupError } from "@/lib/orders/service";
 import { handleRouteError, jsonError, jsonOk, parseJsonBody } from "@/lib/http/api-utils";
 
 const productCheckoutSchema = z.object({
@@ -19,7 +20,8 @@ const productCheckoutSchema = z.object({
         quantity: z.number().int().min(1).max(10),
       })
     )
-    .min(1, "Adicione ao menos um produto ao pedido."),
+    .min(1, "Adicione ao menos um produto ao pedido.")
+    .max(20, "Máximo de 20 itens por pedido."),
   delivery: z.object({
     recipientName: z.string().trim().min(2, "Informe o nome do destinatário.").max(120),
     recipientPhone: z.string().trim().min(8, "Informe o telefone de quem receberá.").max(30),
@@ -78,6 +80,14 @@ export async function POST(request: Request) {
       201
     );
   } catch (err) {
+    if (err instanceof OrderPaymentSetupError) {
+      // Pedido e reserva já existem: garante o acesso do comprador para ele tentar gerar o Pix de novo
+      await grantOrderCapabilityCookie(err.orderId, err.rawBuyerAccessToken).catch(() => undefined);
+      return NextResponse.json(
+        { error: `Pedido reservado, mas o Pix não pôde ser gerado agora: ${err.message}`, orderId: err.orderId },
+        { status: err.status }
+      );
+    }
     return handleRouteError(err);
   }
 }

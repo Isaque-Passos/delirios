@@ -83,6 +83,11 @@ export function EventTicketCheckout({
       });
       const data = await res.json();
       if (!res.ok) {
+        if (data.orderId) {
+          // Reserva feita, Pix pendente: leva o comprador ao pedido para gerar o Pix de novo
+          router.push(`/pedidos/${data.orderId}`);
+          return;
+        }
         setError(data.error || "Não foi possível reservar seus ingressos.");
         return;
       }

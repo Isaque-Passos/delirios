@@ -24,11 +24,11 @@
     "jose": "6.2.19",
     "lucide-react": "1.87.0",
     "next": "15.5.29",
-    "nodemailer": "8.0.2",
+    "nodemailer": "10.6.5",
     "qrcode": "1.5.4",
     "react": "19.2.1",
     "react-dom": "19.2.1",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",
@@ -43,5 +43,10 @@
     "tsx": "4.23.15",
     "typescript": "5.8.3",
     "vitest": "4.1.12"
+  },
+  "overrides": {
+    "postcss": "8.5.34",
+    "effect": "3.22.6",
+    "deepmerge-ts": "8.0.2"
   }
 }
