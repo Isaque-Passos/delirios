@@ -14,7 +14,17 @@ interface DashboardData {
     pendingSupportCount: number;
     pendingCancellationsCount: number;
     reconciliationCount: number;
+    processingRefundsCount: number;
+    duplicatePaymentsCount: number;
   };
+  duplicatePayments: Array<{
+    orderId: string;
+    orderCode: string;
+    buyerName: string;
+    paymentAttemptId: string;
+    amountCents: number;
+    approvedAt: string | null;
+  }>;
   events: Array<{
     id: string;
     slug: string;
@@ -321,6 +331,18 @@ export function AdminPanelClient() {
           <a href="/api/admin/export?type=tickets" className="btn btn-outline">
             Exportar ingressos (CSV)
           </a>
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() =>
+              runAction(
+                () => fetch("/api/admin/refunds/sync", { method: "POST" }),
+                "Reembolsos em processamento sincronizados com o provedor."
+              )
+            }
+          >
+            Sincronizar reembolsos{m.processingRefundsCount > 0 ? ` (${m.processingRefundsCount})` : ""}
+          </button>
         </div>
       </div>
 
@@ -336,6 +358,7 @@ export function AdminPanelClient() {
           { label: "Estoque baixo (<=5)", value: String(m.lowStockCount) },
           { label: "Chamados pendentes", value: String(m.pendingSupportCount) },
           { label: "Reconciliações", value: String(m.reconciliationCount) },
+          { label: "Pix pagos em dobro", value: String(m.duplicatePaymentsCount) },
         ].map((kpi) => (
           <div key={kpi.label} style={{ background: "#171214", border: "1px solid var(--border-gold)", padding: "14px" }}>
             <div style={{ fontSize: "11px", color: "var(--muted)", textTransform: "uppercase", letterSpacing: "1px" }}>
@@ -1331,6 +1354,47 @@ export function AdminPanelClient() {
               )}
             </div>
           ))}
+
+          {data.duplicatePayments.length > 0 && (
+            <>
+              <h2 style={{ fontSize: "28px", color: "var(--gold)", marginTop: "12px", marginBottom: 0 }}>
+                Cobranças Pix pagas em dobro
+              </h2>
+              {data.duplicatePayments.map((dup) => (
+                <div key={dup.paymentAttemptId} style={{ background: "#171214", border: "1px solid var(--border-dark)", padding: "16px", display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: "12px" }}>
+                  <div>
+                    <strong>Pedido {dup.orderCode}</strong> — {dup.buyerName}
+                    <div style={{ fontSize: "12px", color: "var(--muted)", marginTop: "4px" }}>
+                      Segunda cobrança aprovada em {formatDateTimeBR(dup.approvedAt)} ·{" "}
+                      <strong className="tabular">{formatCentsBRL(dup.amountCents)}</strong>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-danger"
+                    style={{ minHeight: "38px" }}
+                    onClick={() =>
+                      runAction(
+                        () =>
+                          fetch(`/api/admin/orders/${dup.orderId}/reconcile`, {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({
+                              action: "REFUND_DUPLICATE_PAYMENT",
+                              paymentAttemptId: dup.paymentAttemptId,
+                              note: "Estorno de cobrança Pix paga em duplicidade",
+                            }),
+                          }),
+                        "Estorno da cobrança duplicada processado."
+                      )
+                    }
+                  >
+                    Estornar cobrança duplicada
+                  </button>
+                </div>
+              ))}
+            </>
+          )}
 
           <h2 style={{ fontSize: "28px", color: "var(--gold)", marginTop: "12px", marginBottom: 0 }}>Entregas em Araxá/MG</h2>
           {data.deliveries.map((d) => (

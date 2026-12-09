@@ -59,6 +59,19 @@ export interface CreateRefundResult {
   rawResponse: Record<string, unknown>;
 }
 
+export interface FetchRefundInput {
+  providerPaymentId: string;
+  providerRefundId: string;
+}
+
+/** Converte o status de reembolso do Mercado Pago para o status interno. */
+export function mapMercadoPagoRefundStatus(mpStatus: unknown): CreateRefundResult["status"] {
+  const status = String(mpStatus ?? "in_process").toLowerCase();
+  if (status === "approved") return "APPROVED";
+  if (status === "rejected" || status === "cancelled" || status === "canceled") return "FAILED";
+  return "PROCESSING";
+}
+
 export interface WebhookSignatureCheckInput {
   xSignature: string | null;
   xRequestId: string | null;
@@ -141,6 +154,8 @@ export interface PixPaymentGateway {
   findPaymentByExternalReference?(orderId: string): Promise<CreatePixPaymentResult | null>;
   fetchPayment(providerPaymentId: string): Promise<FetchedPixPayment>;
   createRefund(input: CreateRefundInput): Promise<CreateRefundResult>;
+  /** Consulta um reembolso já criado (usado para concluir reembolsos "em processamento"). */
+  fetchRefund?(input: FetchRefundInput): Promise<CreateRefundResult>;
 }
 
 interface MpPaymentPayload {
@@ -353,17 +368,41 @@ export class MercadoPagoPixGateway implements PixPaymentGateway {
       throw new Error(`Mercado Pago reembolso erro ${response.status}: ${text.slice(0, 240)}`);
     }
 
-    const mpStatus = String(parsed.status ?? "in_process").toLowerCase();
-    const mappedStatus =
-      mpStatus === "approved"
-        ? "APPROVED"
-        : mpStatus === "rejected" || mpStatus === "cancelled"
-        ? "FAILED"
-        : "PROCESSING";
-
     return {
       providerRefundId: String(parsed.id ?? input.idempotencyKey),
-      status: mappedStatus,
+      status: mapMercadoPagoRefundStatus(parsed.status),
+      rawResponse: parsed,
+    };
+  }
+
+  async fetchRefund(input: FetchRefundInput): Promise<CreateRefundResult> {
+    const response = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(input.providerPaymentId)}/refunds/${encodeURIComponent(input.providerRefundId)}`,
+      {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          "X-Render-In-Process-Refunds": "true",
+        },
+        signal: AbortSignal.timeout(12000),
+      }
+    );
+
+    const text = await response.text();
+    if (!response.ok) {
+      throw new Error(`Mercado Pago consulta de reembolso erro ${response.status}: ${text.slice(0, 240)}`);
+    }
+
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      parsed = { raw: text.slice(0, 250) };
+    }
+
+    return {
+      providerRefundId: String(parsed.id ?? input.providerRefundId),
+      status: mapMercadoPagoRefundStatus(parsed.status),
       rawResponse: parsed,
     };
   }
@@ -447,6 +486,14 @@ export class HomologationMockPixGateway implements PixPaymentGateway {
         providerPaymentId: input.providerPaymentId,
         amountCents: input.amountCents,
       },
+    };
+  }
+
+  async fetchRefund(input: FetchRefundInput): Promise<CreateRefundResult> {
+    return {
+      providerRefundId: input.providerRefundId,
+      status: "APPROVED",
+      rawResponse: { mode: "HOMOLOGATION_MOCK", providerPaymentId: input.providerPaymentId },
     };
   }
 }
