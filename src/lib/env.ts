@@ -2,6 +2,14 @@ export type AppEnvironment = "development" | "homologation" | "production";
 export type PaymentMode = "homologation" | "mercadopago";
 export type EmailMode = "outbox" | "smtp" | "resend";
 
+/** Segredos que aparecem no repositório e, portanto, são públicos. */
+const PUBLIC_PLACEHOLDER_SECRETS = new Set([
+  "troque-por-um-segredo-aleatorio-de-pelo-menos-32-caracteres",
+  "dev-homologation-secret-atletica-delirio-local-32",
+  "dev-local-secret-atletica-delirio-unsafe-for-prod",
+  "dev-homologation-secret-atletica-delirio-unsafe-for-prod",
+]);
+
 function readBool(value: string | undefined, fallback: boolean): boolean {
   if (value === undefined) return fallback;
   return value.toLowerCase() === "true";
@@ -26,14 +34,25 @@ export function getEnv() {
       : "outbox";
 
   const authSecret = process.env.AUTH_SECRET ?? "";
-  if (appEnv === "production" && authSecret.length < 32) {
-    throw new Error("AUTH_SECRET inválido para produção (mínimo 32 caracteres).");
+  // Fora do desenvolvimento local (homologação e produção podem estar expostas na internet),
+  // o segredo precisa existir, ter 32+ caracteres e não pode ser um valor público do repositório.
+  // Antes, homologação sem AUTH_SECRET caía num segredo fixo do código, o que permitia forjar
+  // a assinatura do webhook de pagamento (que usa este segredo como reserva em homologação).
+  if (appEnv !== "development") {
+    if (authSecret.length < 32) {
+      throw new Error(
+        `AUTH_SECRET inválido para ${appEnv} (mínimo 32 caracteres aleatórios). Gere com: node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+      );
+    }
+    if (PUBLIC_PLACEHOLDER_SECRETS.has(authSecret)) {
+      throw new Error(`AUTH_SECRET de exemplo não pode ser usado em ${appEnv}. Gere um segredo aleatório.`);
+    }
   }
 
   const effectiveAuthSecret =
     authSecret.length >= 16
       ? authSecret
-      : "dev-homologation-secret-atletica-delirio-unsafe-for-prod";
+      : "dev-local-secret-atletica-delirio-unsafe-for-prod";
 
   return {
     appEnv,

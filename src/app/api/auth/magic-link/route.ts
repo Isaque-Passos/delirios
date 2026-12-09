@@ -32,11 +32,12 @@ export async function POST(request: Request) {
       template: "magic_link",
     });
 
-    // Nunca revela se o e-mail já possuía conta e só exibe prévia local quando fora de produção com outbox
+    // Nunca revela se o e-mail já possuía conta. A prévia do link só aparece no desenvolvimento local:
+    // em homologação (que pode estar pública) ela permitia entrar na conta de qualquer e-mail, inclusive admin.
     return jsonOk({
       message:
         "Se o e-mail estiver correto, enviamos um link de acesso temporário válido por 15 minutos.",
-      ...(env.appEnv !== "production" && env.emailMode === "outbox"
+      ...(env.appEnv === "development" && env.emailMode === "outbox"
         ? { homologPreviewUrl: verifyUrl }
         : {}),
     });

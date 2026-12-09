@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { PaymentAttemptStatus, PaymentProvider, UserRole } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
-import { getCurrentSessionUser } from "@/lib/auth/session";
+import {
+  getCurrentSessionUser,
+  readOrderCapabilities,
+  verifyOrderTokenMatchesHash,
+} from "@/lib/auth/session";
 import { getEnv } from "@/lib/env";
 import {
   buildMercadoPagoSignatureHeader,
@@ -40,11 +44,17 @@ export async function POST(request: Request) {
       return jsonError("Pedido não encontrado.", 404);
     }
 
-    if (
-      sessionUser &&
-      sessionUser.role !== UserRole.ADMIN &&
-      sessionUser.id !== order.userId
-    ) {
+    // Exige vínculo com o pedido: admin, dono logado ou visitante com o cookie de acesso do checkout.
+    // Antes, um visitante anônimo podia "pagar" qualquer pedido de um servidor de homologação.
+    const isAdminOrOwner =
+      sessionUser !== null &&
+      (sessionUser.role === UserRole.ADMIN || sessionUser.id === order.userId);
+    const caps = await readOrderCapabilities();
+    const cap = caps.find((c) => c.orderId === order.id);
+    const hasCheckoutCapability = Boolean(
+      cap && verifyOrderTokenMatchesHash(cap.rawToken, order.buyerAccessTokenHash)
+    );
+    if (!isAdminOrOwner && !hasCheckoutCapability) {
       return jsonError("Sem permissão para simular este pedido.", 403);
     }
 
