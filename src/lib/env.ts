@@ -75,5 +75,8 @@ export function getEnv() {
     smtpPass: process.env.SMTP_PASS ?? "",
     resendApiKey: process.env.RESEND_API_KEY ?? "",
     uploadDir: process.env.UPLOAD_DIR ?? "./uploads",
+    supabaseUrl: (process.env.SUPABASE_URL ?? "").replace(/\/$/, ""),
+    supabaseServiceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? "",
+    supabaseStorageBucket: process.env.SUPABASE_STORAGE_BUCKET || "uploads",
   };
 }

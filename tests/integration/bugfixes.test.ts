@@ -40,7 +40,7 @@ import {
 } from "@/lib/cancellations/service";
 import { generateUniqueReadableCode } from "@/lib/codes";
 import { getEnv } from "@/lib/env";
-import { detectImageType, readUploadedImage } from "@/lib/uploads/storage";
+import { detectImageType, readUploadedImage, saveUploadedImage } from "@/lib/uploads/storage";
 import { setEmailTransportForTests } from "@/lib/email/mailer";
 import { runBaseSeed } from "../../prisma/seed";
 
@@ -670,6 +670,65 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
     expect(detectImageType(Buffer.from("isto nao eh uma imagem png valida"))).toBeNull();
     expect(await readUploadedImage("../package.json")).toBeNull();
     expect(await readUploadedImage("..%2F.env")).toBeNull();
+  });
+
+  it("Upload usa o Supabase Storage quando configurado (Vercel não guarda arquivos em disco)", async () => {
+    const original = {
+      SUPABASE_URL: process.env.SUPABASE_URL,
+      SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
+      SUPABASE_STORAGE_BUCKET: process.env.SUPABASE_STORAGE_BUCKET,
+    };
+    const realFetch = globalThis.fetch;
+    const stored = new Map<string, { body: Buffer; type: string }>();
+    const calls: { url: string; method: string; headers: Record<string, string> }[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url, method, headers });
+      const name = url.split("/").pop()!;
+      if (method === "POST") {
+        stored.set(name, { body: Buffer.from(init!.body as Uint8Array), type: headers["Content-Type"] });
+        return new Response(JSON.stringify({ Key: name }), { status: 200 });
+      }
+      const obj = stored.get(name);
+      return obj ? new Response(new Uint8Array(obj.body), { status: 200 }) : new Response("{}", { status: 400 });
+    }) as typeof fetch;
+    try {
+      process.env.SUPABASE_URL = "https://projeto.supabase.co/";
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "sb_secret_teste";
+      delete process.env.SUPABASE_STORAGE_BUCKET;
+
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+      const url = await saveUploadedImage(png, detectImageType(png)!);
+      const name = url.replace("/api/uploads/", "");
+      expect(url).toMatch(/^\/api\/uploads\/[a-f0-9]{32}\.png$/);
+      expect(calls[0].url).toBe(`https://projeto.supabase.co/storage/v1/object/uploads/${name}`);
+      expect(calls[0].method).toBe("POST");
+      expect(calls[0].headers.apikey).toBe("sb_secret_teste");
+      expect(calls[0].headers.Authorization).toBeUndefined();
+      expect(calls[0].headers["Content-Type"]).toBe("image/png");
+
+      const read = await readUploadedImage(name);
+      expect(read?.mime).toBe("image/png");
+      expect(read?.data.equals(png)).toBe(true);
+      expect(calls[1].url).toBe(`https://projeto.supabase.co/storage/v1/object/authenticated/uploads/${name}`);
+
+      expect(await readUploadedImage("0123456789abcdef0123456789abcdef.png")).toBeNull();
+      const before = calls.length;
+      expect(await readUploadedImage("../segredo.png")).toBeNull();
+      expect(calls.length).toBe(before);
+
+      process.env.SUPABASE_SERVICE_ROLE_KEY = "eyJhbGciOi.legado.jwt";
+      await saveUploadedImage(png, detectImageType(png)!);
+      expect(calls.at(-1)!.headers.Authorization).toBe("Bearer eyJhbGciOi.legado.jwt");
+    } finally {
+      globalThis.fetch = realFetch;
+      for (const [k, v] of Object.entries(original)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
   });
 
   it("Segredo AUTH_SECRET é obrigatório e não pode ser o de exemplo fora do desenvolvimento", () => {
