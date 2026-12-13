@@ -70,6 +70,19 @@ npm run test:e2e
 
 ---
 
+## Imagens do Painel (Supabase Storage)
+
+Na Vercel o disco do servidor não guarda arquivos, então as imagens enviadas pelo painel
+precisam ir para o Supabase Storage:
+
+1. No Supabase, crie um bucket **privado** chamado `uploads` (Storage › New bucket).
+2. Na Vercel, defina `SUPABASE_URL` (ex.: `https://<projeto>.supabase.co`) e
+   `SUPABASE_SERVICE_ROLE_KEY` (Project Settings › API Keys › secret/service_role). Opcional:
+   `SUPABASE_STORAGE_BUCKET` (padrão `uploads`).
+
+As imagens continuam servidas por `/api/uploads/<nome>`; sem essas variáveis o sistema usa a pasta
+local `UPLOAD_DIR` (bom para desenvolvimento).
+
 ## Estratégia de Atualização de Disponibilidade
 
 - A proteção contra venda acima do estoque/capacidade ou dupla entrada na portaria reside integralmente no **PostgreSQL** (`SELECT ... FOR UPDATE`, atualização condicional atômica e restrições `CHECK`).

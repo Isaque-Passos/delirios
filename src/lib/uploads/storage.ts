@@ -44,9 +44,47 @@ function uploadRoot(): string {
   return path.resolve(process.cwd(), getEnv().uploadDir);
 }
 
+type SupabaseStorageConfig = { url: string; key: string; bucket: string };
+
+/**
+ * Supabase Storage é usado quando SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY estão definidos.
+ * Necessário em hospedagens serverless (Vercel), onde o disco é somente leitura/efêmero.
+ * Sem essas variáveis, as imagens continuam no diretório local UPLOAD_DIR.
+ */
+function supabaseStorageConfig(): SupabaseStorageConfig | null {
+  const env = getEnv();
+  if (!env.supabaseUrl || !env.supabaseServiceRoleKey) return null;
+  return { url: env.supabaseUrl, key: env.supabaseServiceRoleKey, bucket: env.supabaseStorageBucket };
+}
+
+function supabaseHeaders(cfg: SupabaseStorageConfig): Record<string, string> {
+  // Chaves novas (sb_secret_...) vão só no cabeçalho apikey; a chave legada service_role é um JWT
+  // e também precisa ir no Authorization.
+  const headers: Record<string, string> = { apikey: cfg.key };
+  if (cfg.key.startsWith("eyJ")) headers.Authorization = `Bearer ${cfg.key}`;
+  return headers;
+}
+
+function supabaseObjectUrl(cfg: SupabaseStorageConfig, prefix: "" | "authenticated/", name: string): string {
+  return `${cfg.url}/storage/v1/object/${prefix}${encodeURIComponent(cfg.bucket)}/${name}`;
+}
+
 /** Grava a imagem com nome aleatório e devolve a URL pública servida por /api/uploads/[name]. */
 export async function saveUploadedImage(buf: Buffer, type: AllowedImageType): Promise<string> {
   const name = `${crypto.randomBytes(16).toString("hex")}.${type.ext}`;
+  const cfg = supabaseStorageConfig();
+  if (cfg) {
+    const response = await fetch(supabaseObjectUrl(cfg, "", name), {
+      method: "POST",
+      headers: { ...supabaseHeaders(cfg), "Content-Type": type.mime, "x-upsert": "false" },
+      body: new Uint8Array(buf),
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new Error(`Falha ao enviar imagem ao Supabase Storage (HTTP ${response.status}): ${detail.slice(0, 200)}`);
+    }
+    return `/api/uploads/${name}`;
+  }
   const root = uploadRoot();
   await fs.mkdir(root, { recursive: true });
   await fs.writeFile(path.join(root, name), buf, { flag: "wx" });
@@ -56,9 +94,21 @@ export async function saveUploadedImage(buf: Buffer, type: AllowedImageType): Pr
 /** Lê uma imagem enviada. Aceita só nomes gerados por saveUploadedImage (sem path traversal). */
 export async function readUploadedImage(name: string): Promise<{ data: Buffer; mime: string } | null> {
   if (!STORED_NAME_PATTERN.test(name)) return null;
+  const ext = name.split(".").pop()!;
+  const cfg = supabaseStorageConfig();
+  if (cfg) {
+    const response = await fetch(supabaseObjectUrl(cfg, "authenticated/", name), {
+      headers: supabaseHeaders(cfg),
+      cache: "no-store",
+    });
+    if (response.status === 400 || response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`Falha ao ler imagem do Supabase Storage (HTTP ${response.status}).`);
+    }
+    return { data: Buffer.from(await response.arrayBuffer()), mime: MIME_BY_EXT[ext] };
+  }
   try {
     const data = await fs.readFile(path.join(uploadRoot(), name));
-    const ext = name.split(".").pop()!;
     return { data, mime: MIME_BY_EXT[ext] };
   } catch {
     return null;
