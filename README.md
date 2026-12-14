@@ -63,7 +63,8 @@ Há dois caminhos. Use **um** deles em um banco PostgreSQL vazio (Neon, Vercel P
 ### Caminho A: automático no deploy da Vercel (recomendado)
 A Vercel usa o script `vercel-build`, que roda `prisma migrate deploy` e o seed antes do `next build` sempre que `DATABASE_URL` existir. Basta configurar no projeto da Vercel:
 
-- `DATABASE_URL`: conexão do banco
+- `DATABASE_URL`: conexão do banco usada pelo site. No Supabase, use o pooler em modo **transaction** (porta `6543`) e coloque `?pgbouncer=true&connection_limit=1` no final, senão o site estoura o limite de conexões (`EMAXCONNSESSION`).
+- `DIRECT_URL`: conexão usada só no build para as migrations e o seed. No Supabase, use o pooler em modo **session** (porta `5432`). Se não existir, o build usa a `DATABASE_URL`.
 - `AUTH_SECRET`: 32+ caracteres aleatórios
 - `APP_ENV=homologation`, `APP_BASE_URL`, `PAYMENT_MODE=homologation`, `SALES_ENABLED=false`
 - Opcional, para criar o primeiro admin: `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` (mínimo 10 caracteres). Depois do primeiro deploy, pode remover.
