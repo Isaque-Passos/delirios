@@ -749,4 +749,32 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
       process.env.AUTH_SECRET = original.AUTH_SECRET;
     }
   });
+
+  it("RLS fica ligado em todas as tabelas (bloqueia a API pública do Supabase) e o site continua lendo", async () => {
+    const semRls = await prisma.$queryRaw<Array<{ relname: string }>>`
+      SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity`;
+    expect(semRls).toEqual([]);
+    // O dono das tabelas (usuário do Prisma) ignora RLS: leituras continuam funcionando.
+    await expect(prisma.user.count()).resolves.toBeGreaterThan(0);
+  });
+
+  it("Bloqueia POST de outro site na API, mas libera mesmo site e o webhook do Mercado Pago", async () => {
+    const { NextRequest } = await import("next/server");
+    const { middleware } = await import("@/middleware");
+    const req = (path: string, headers: Record<string, string>, method = "POST") =>
+      new NextRequest(`https://atleticadelirio.com.br${path}`, {
+        method,
+        headers: { host: "atleticadelirio.com.br", ...headers },
+      });
+
+    expect(middleware(req("/api/auth/password", { origin: "https://malicioso.example" })).status).toBe(403);
+    expect(middleware(req("/api/auth/password", { "sec-fetch-site": "cross-site" })).status).toBe(403);
+    expect(middleware(req("/api/auth/password", { origin: "https://atleticadelirio.com.br" })).status).toBe(200);
+    expect(middleware(req("/api/auth/password", {})).status).toBe(200);
+    expect(middleware(req("/api/products", { origin: "https://malicioso.example" }, "GET")).status).toBe(200);
+    expect(
+      middleware(req("/api/payments/webhook/mercadopago", { origin: "https://malicioso.example" })).status
+    ).toBe(200);
+  });
 });
