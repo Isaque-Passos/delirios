@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 export function AuthPageClient({ initialError }: { initialError?: string }) {
@@ -10,6 +11,7 @@ export function AuthPageClient({ initialError }: { initialError?: string }) {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [acceptPrivacy, setAcceptPrivacy] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(
     initialError === "link-expirado"
@@ -54,7 +56,7 @@ export function AuthPageClient({ initialError }: { initialError?: string }) {
       const res = await fetch("/api/auth/register", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, email, phone: phone || null, password }),
+        body: JSON.stringify({ name, email, phone: phone || null, password, acceptPrivacy }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -164,6 +166,11 @@ export function AuthPageClient({ initialError }: { initialError?: string }) {
         <form onSubmit={submitMagic} style={{ display: "grid", gap: "16px" }}>
           <p style={{ color: "var(--muted)", fontSize: "13px", marginBottom: 0 }}>
             Receba um link de acesso temporário (expira em 15 minutos e funciona uma única vez). Ideal para acessar seus ingressos e pedidos sem lembrar senha.
+            Se ainda não tiver conta, ela será criada com este e-mail, conforme a{" "}
+            <Link href="/privacidade" target="_blank" style={{ color: "var(--gold)", textDecoration: "underline" }}>
+              Política de Privacidade
+            </Link>
+            .
           </p>
           <div className="field">
             <label htmlFor="magic-email">Seu e-mail</label>
@@ -206,7 +213,23 @@ export function AuthPageClient({ initialError }: { initialError?: string }) {
             <label htmlFor="reg-pass">Senha (mínimo 8 caracteres)</label>
             <input id="reg-pass" type="password" required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} />
           </div>
-          <button type="submit" className="btn btn-gold" disabled={loading}>
+          <label style={{ display: "flex", gap: "10px", alignItems: "flex-start", fontSize: "13px", color: "var(--muted)" }}>
+            <input
+              type="checkbox"
+              required
+              checked={acceptPrivacy}
+              onChange={(e) => setAcceptPrivacy(e.target.checked)}
+              style={{ marginTop: "3px", width: "18px", height: "18px", accentColor: "var(--gold)" }}
+            />
+            <span>
+              Li e estou de acordo com a{" "}
+              <Link href="/privacidade" target="_blank" style={{ color: "var(--gold)", textDecoration: "underline" }}>
+                Política de Privacidade
+              </Link>{" "}
+              e com o uso dos meus dados para cadastro e compras.
+            </span>
+          </label>
+          <button type="submit" className="btn btn-gold" disabled={loading || !acceptPrivacy}>
             {loading ? "Criando conta..." : "Criar conta e entrar ↗"}
           </button>
         </form>

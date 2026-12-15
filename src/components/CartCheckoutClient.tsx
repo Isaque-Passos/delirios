@@ -353,6 +353,14 @@ export function CartCheckoutClient({
           </div>
         </div>
 
+        <p style={{ fontSize: "12px", color: "var(--ink-muted)", marginBottom: 0 }}>
+          Seus dados serão usados para processar o pedido, conforme a{" "}
+          <Link href="/privacidade" target="_blank" style={{ color: "var(--wine)", textDecoration: "underline" }}>
+            Política de Privacidade
+          </Link>
+          .
+        </p>
+
         <button type="submit" className="btn btn-wine" disabled={submitting || !canSubmit}>
           {submitting ? "Reservando estoque e gerando Pix..." : "Finalizar pedido e gerar Pix ↗"}
         </button>
