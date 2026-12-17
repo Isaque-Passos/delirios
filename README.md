@@ -61,6 +61,10 @@ Este comando inicializa automaticamente um servidor PostgreSQL 17 local em `.emb
 Há dois caminhos. Use **um** deles em um banco PostgreSQL vazio (Neon, Vercel Postgres, Supabase etc.).
 
 ### Caminho A: automático no deploy da Vercel (recomendado)
+Se a Vercel já guarda a conexão de sessão do Supabase (porta 5432) como segredo em `DATABASE_URL`, mantenha esse valor e defina `SUPABASE_TRANSACTION_POOLER=true` em produção. O site usa a porta 6543 com `pgbouncer=true` e `connection_limit=1`. As migrações e o seed continuam na porta 5432, sem necessidade de duplicar a senha em `DIRECT_URL`. Faça um novo deploy ao alterar a configuração.
+
+Para configurar as URLs separadamente, deixe `SUPABASE_TRANSACTION_POOLER` desativado e siga as instruções abaixo.
+
 A Vercel usa o script `vercel-build`, que roda `prisma migrate deploy` e o seed antes do `next build` sempre que `DATABASE_URL` existir. Basta configurar no projeto da Vercel:
 
 - `DATABASE_URL`: conexão do banco usada pelo site. No Supabase, use o pooler em modo **transaction** (porta `6543`) e coloque `?pgbouncer=true&connection_limit=1` no final, senão o site estoura o limite de conexões (`EMAXCONNSESSION`).

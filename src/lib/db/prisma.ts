@@ -1,4 +1,5 @@
 import { PrismaClient, Prisma } from "@prisma/client";
+import { runtimeDatabaseUrl } from "./runtime-url";
 
 const globalForPrisma = globalThis as unknown as {
   __delirioPrisma?: PrismaClient;
@@ -7,6 +8,10 @@ const globalForPrisma = globalThis as unknown as {
 export const prisma =
   globalForPrisma.__delirioPrisma ??
   new PrismaClient({
+    datasourceUrl: runtimeDatabaseUrl(
+      process.env.DATABASE_URL,
+      process.env.SUPABASE_TRANSACTION_POOLER === "true"
+    ),
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
 
