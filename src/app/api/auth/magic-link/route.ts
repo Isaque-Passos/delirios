@@ -2,8 +2,9 @@ import { z } from "zod";
 import {
   createMagicLoginToken,
   getRequestClientKey,
+  normalizeEmail,
 } from "@/lib/auth/session";
-import { checkRateLimit } from "@/lib/audit/audit";
+import { checkRateLimit, hashClientIdentifier } from "@/lib/audit/audit";
 import { getEnv } from "@/lib/env";
 import { sendTransactionalEmail } from "@/lib/email/mailer";
 import { handleRouteError, jsonError, jsonOk, parseJsonBody } from "@/lib/http/api-utils";
@@ -21,6 +22,20 @@ export async function POST(request: Request) {
     }
 
     const body = await parseJsonBody(request, magicSchema);
+
+    // Limite por destinatário: impede usar o site para encher a caixa de e-mail de alguém.
+    // Responde a mesma mensagem de sucesso para não revelar nada sobre o e-mail.
+    const emailLimit = await checkRateLimit(
+      `auth:magic-email:${hashClientIdentifier(normalizeEmail(body.email))}`,
+      3,
+      60_000 * 15
+    );
+    if (!emailLimit.allowed) {
+      return jsonOk({
+        message:
+          "Se o e-mail estiver correto, enviamos um link de acesso temporário válido por 15 minutos.",
+      });
+    }
     const { email, rawToken } = await createMagicLoginToken(body.email);
     const env = getEnv();
     const verifyUrl = `${env.appBaseUrl}/api/auth/magic-link/verify?token=${encodeURIComponent(rawToken)}`;

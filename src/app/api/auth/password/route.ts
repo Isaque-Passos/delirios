@@ -43,6 +43,13 @@ export async function POST(request: Request) {
       data: { passwordHash: nextHash },
     });
 
+    // Derruba as outras sessões abertas (outros aparelhos). Se alguém tinha entrado
+    // na conta, perde o acesso assim que o dono troca a senha.
+    await prisma.session.updateMany({
+      where: { userId: dbUser.id, revokedAt: null, id: { not: sessionUser.sessionId } },
+      data: { revokedAt: new Date() },
+    });
+
     await recordAuditLog({
       actorUserId: dbUser.id,
       actorRole: dbUser.role,
