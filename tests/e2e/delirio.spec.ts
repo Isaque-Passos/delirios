@@ -167,6 +167,7 @@ test.describe("Atlética Delírio — Fluxos completos no navegador", () => {
         name: "Invasor",
         email: guestEmail,
         password: "SenhaInvasora123!",
+        acceptPrivacy: true,
       },
     });
     expect(hijackRes.status()).toBe(409);
@@ -222,5 +223,30 @@ test.describe("Atlética Delírio — Fluxos completos no navegador", () => {
     await expect(page.locator("body")).toContainText(expectedPriceText);
     await page.goto("/loja/moletom-homologacao-delirio");
     await expect(page.locator("body")).toContainText(expectedPriceText);
+  });
+});
+
+test.describe("LGPD — banner de cookies", () => {
+  test.use({ storageState: { cookies: [], origins: [] } });
+
+  test("aparece na primeira visita, grava a escolha e reabre pelo rodapé", async ({ page }) => {
+    await page.goto("/");
+    const banner = page.getByRole("region", { name: "Aviso de cookies" });
+    await expect(banner).toBeVisible();
+    await banner.getByRole("button", { name: "Só os necessários" }).click();
+    await expect(banner).toBeHidden();
+
+    const consent = (await page.context().cookies()).find((c) => c.name === "delirio_cookie_consent");
+    expect(consent).toBeTruthy();
+    expect(JSON.parse(decodeURIComponent(consent!.value))).toMatchObject({ analytics: false, marketing: false });
+
+    await page.reload();
+    await expect(page.getByRole("region", { name: "Aviso de cookies" })).toBeHidden();
+
+    await page.getByRole("button", { name: "Preferências de cookies" }).first().click();
+    await expect(page.getByRole("dialog", { name: "Preferências de cookies" })).toBeVisible();
+
+    await page.goto("/privacidade");
+    await expect(page.locator("h1")).toContainText("Política de Privacidade");
   });
 });

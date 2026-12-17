@@ -836,6 +836,7 @@ describe("Atlética Delírio — Regras de negócio, concorrência e segurança 
         name: "Atacante",
         email: "vitima-sem-senha@teste.local",
         password: "SenhaInvasora123!",
+        acceptPrivacy: true,
       }),
     });
     const res = await registerRoute(req);

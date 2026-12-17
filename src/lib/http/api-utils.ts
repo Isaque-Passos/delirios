@@ -8,6 +8,7 @@ import { CatalogDomainError } from "@/lib/catalog/service";
 import { DeliveryDomainError } from "@/lib/deliveries/service";
 import { CancellationDomainError } from "@/lib/cancellations/service";
 import { SupportDomainError } from "@/lib/support/service";
+import { PrivacyDomainError } from "@/lib/privacy/data-subject";
 
 export function jsonOk<T>(data: T, status = 200) {
   return NextResponse.json(data, { status });
@@ -44,7 +45,8 @@ export function handleRouteError(err: unknown) {
     err instanceof CatalogDomainError ||
     err instanceof DeliveryDomainError ||
     err instanceof CancellationDomainError ||
-    err instanceof SupportDomainError
+    err instanceof SupportDomainError ||
+    err instanceof PrivacyDomainError
   ) {
     return jsonError(err.message, err.status);
   }

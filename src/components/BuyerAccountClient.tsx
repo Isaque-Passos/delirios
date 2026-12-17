@@ -48,6 +48,16 @@ export function BuyerAccountClient({ userName, userEmail, userRole }: { userName
   const [currentPassword, setCurrentPassword] = useState("");
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [privacyInfo, setPrivacyInfo] = useState<{
+    privacyAcceptedAt: string | null;
+    hasPassword: boolean;
+    canSelfDelete: boolean;
+    deletionBlockers: string[];
+  } | null>(null);
+  const [showDelete, setShowDelete] = useState(false);
+  const [deleteConfirm, setDeleteConfirm] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -59,6 +69,8 @@ export function BuyerAccountClient({ userName, userEmail, userRole }: { userName
       const data = await res.json();
       setOrders(data.orders ?? []);
       setSupportTickets(data.supportTickets ?? []);
+      const privacyRes = await fetch("/api/buyer/privacy", { cache: "no-store" });
+      if (privacyRes.ok) setPrivacyInfo(await privacyRes.json());
     } finally {
       setLoading(false);
     }
@@ -133,6 +145,31 @@ export function BuyerAccountClient({ userName, userEmail, userRole }: { userName
     setCurrentPassword("");
     setNewPassword("");
     setFeedback("Senha atualizada com segurança.");
+  }
+
+  async function submitAccountDeletion(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    setFeedback(null);
+    setDeleting(true);
+    try {
+      const res = await fetch("/api/buyer/privacy/delete-account", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ confirm: deleteConfirm.trim(), password: deletePassword || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Não foi possível excluir a conta.");
+        return;
+      }
+      router.push("/");
+      router.refresh();
+    } catch {
+      setError("Falha de conexão ao excluir a conta.");
+    } finally {
+      setDeleting(false);
+    }
   }
 
   return (
@@ -440,6 +477,103 @@ export function BuyerAccountClient({ userName, userEmail, userRole }: { userName
           </button>
         </div>
       </form>
+
+      <section
+        aria-labelledby="privacy-title"
+        style={{
+          background: "#171214",
+          border: "1px solid var(--border-dark)",
+          padding: "22px",
+          display: "grid",
+          gap: "14px",
+        }}
+      >
+        <h2 id="privacy-title" style={{ fontSize: "28px", color: "var(--gold)", marginBottom: 0 }}>
+          Seus dados e privacidade (LGPD)
+        </h2>
+        <p style={{ fontSize: "13px", color: "var(--muted)", marginBottom: 0 }}>
+          Você tem direito de acessar, corrigir e excluir seus dados pessoais. Veja como cuidamos deles na{" "}
+          <Link href="/privacidade" style={{ color: "var(--gold)", textDecoration: "underline" }}>
+            Política de Privacidade
+          </Link>
+          . Para corrigir nome ou telefone, abra um chamado no{" "}
+          <Link href="/suporte" style={{ color: "var(--gold)", textDecoration: "underline" }}>
+            suporte
+          </Link>
+          .
+        </p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
+          <a className="btn btn-outline" href="/api/buyer/privacy/export" download>
+            Baixar meus dados (JSON)
+          </a>
+          {privacyInfo?.canSelfDelete && !showDelete && (
+            <button type="button" className="btn btn-outline" onClick={() => setShowDelete(true)}>
+              Excluir minha conta
+            </button>
+          )}
+        </div>
+
+        {privacyInfo?.canSelfDelete && showDelete && (
+          <form onSubmit={submitAccountDeletion} style={{ display: "grid", gap: "12px", borderTop: "1px solid var(--border-dark)", paddingTop: "14px" }}>
+            {privacyInfo.deletionBlockers.length > 0 ? (
+              <div role="alert" className="alert alert-error">
+                <strong>Ainda não dá para excluir a conta:</strong>
+                <ul style={{ margin: "6px 0 0", paddingLeft: "18px" }}>
+                  {privacyInfo.deletionBlockers.map((b) => (
+                    <li key={b}>{b}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : (
+              <>
+                <p style={{ fontSize: "13px", color: "var(--muted)", marginBottom: 0 }}>
+                  <strong style={{ color: "var(--cream)" }}>Isso não pode ser desfeito.</strong> Apagaremos seu nome, e-mail,
+                  telefone, senha e endereços. Registros de compras ficam guardados só pelo prazo exigido por lei. Baixe seus
+                  dados antes, se quiser guardar uma cópia.
+                </p>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "12px" }}>
+                  <div className="field">
+                    <label htmlFor="del-confirm">Digite EXCLUIR para confirmar</label>
+                    <input
+                      id="del-confirm"
+                      required
+                      autoComplete="off"
+                      value={deleteConfirm}
+                      onChange={(e) => setDeleteConfirm(e.target.value)}
+                    />
+                  </div>
+                  {privacyInfo.hasPassword && (
+                    <div className="field">
+                      <label htmlFor="del-pass">Sua senha atual</label>
+                      <input
+                        id="del-pass"
+                        type="password"
+                        required
+                        value={deletePassword}
+                        onChange={(e) => setDeletePassword(e.target.value)}
+                      />
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
+              {privacyInfo.deletionBlockers.length === 0 && (
+                <button
+                  type="submit"
+                  className="btn btn-danger"
+                  disabled={deleting || deleteConfirm.trim() !== "EXCLUIR"}
+                >
+                  {deleting ? "Excluindo..." : "Excluir conta definitivamente"}
+                </button>
+              )}
+              <button type="button" className="btn btn-outline" onClick={() => setShowDelete(false)}>
+                Cancelar
+              </button>
+            </div>
+          </form>
+        )}
+      </section>
     </div>
   );
 }

@@ -171,6 +171,11 @@ model User {
   passwordHash        String?
   role                UserRole @default(BUYER)
   active              Boolean  @default(true)
+  /// LGPD: quando o titular declarou ciência da Política de Privacidade e qual versão
+  privacyAcceptedAt   DateTime?
+  privacyPolicyVersion String?
+  /// LGPD: conta anonimizada a pedido do titular (art. 18, VI)
+  anonymizedAt        DateTime?
   createdAt           DateTime @default(now())
   updatedAt           DateTime @updatedAt
 

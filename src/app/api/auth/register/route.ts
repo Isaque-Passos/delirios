@@ -9,6 +9,7 @@ import {
   setSessionCookie,
 } from "@/lib/auth/session";
 import { checkRateLimit, recordAuditLog } from "@/lib/audit/audit";
+import { PRIVACY_POLICY_VERSION } from "@/lib/privacy/policy";
 import { handleRouteError, jsonError, jsonOk, parseJsonBody } from "@/lib/http/api-utils";
 
 const registerSchema = z.object({
@@ -19,6 +20,9 @@ const registerSchema = z.object({
     .string()
     .min(8, "A senha deve ter pelo menos 8 caracteres.")
     .max(120),
+  acceptPrivacy: z.literal(true, {
+    error: "Para criar a conta, confirme que leu a Política de Privacidade.",
+  }),
 });
 
 export async function POST(request: Request) {
@@ -56,6 +60,8 @@ export async function POST(request: Request) {
         phone: body.phone || null,
         passwordHash,
         role: UserRole.BUYER,
+        privacyAcceptedAt: new Date(),
+        privacyPolicyVersion: PRIVACY_POLICY_VERSION,
       },
     });
 
