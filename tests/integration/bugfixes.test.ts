@@ -1,4 +1,6 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as session from "@/lib/auth/session";
+import { DELETE } from "@/app/api/admin/events/[id]/route";
 import {
   CancellationStatus,
   EventStatus,
@@ -118,6 +120,27 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
       include: { ticketLots: true },
     });
   }
+
+  it("Apaga evento sem movimento e preserva evento com ingressos", async () => {
+    const empty = await createTestEvent();
+    const { order } = await paidTicketOrderWithCancellation();
+    const auth = vi.spyOn(session, "requireRole").mockResolvedValue({
+      id: adminUserId, role: UserRole.ADMIN, name: "Admin", email: "admin@teste.local", phone: null, sessionId: "test",
+    });
+    const remove = (id: string) => DELETE(new Request("http://localhost", { method: "DELETE" }), {
+      params: Promise.resolve({ id }),
+    });
+    try {
+      expect((await remove(empty.id)).status).toBe(200);
+      expect(auth).toHaveBeenCalledWith([UserRole.ADMIN]);
+      expect((await remove(empty.id)).status).toBe(404);
+      expect(await prisma.ticketLot.count({ where: { eventId: empty.id } })).toBe(0);
+      expect((await remove(order.eventId!)).status).toBe(409);
+      expect(await prisma.ticket.count({ where: { orderId: order.id } })).toBe(2);
+    } finally {
+      auth.mockRestore();
+    }
+  });
 
   async function createTestProduct(stockAvailable = 30, priceCents = 5000) {
     return prisma.product.create({

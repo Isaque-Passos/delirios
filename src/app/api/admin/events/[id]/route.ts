@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { EventStatus, UserRole } from "@prisma/client";
-import { prisma } from "@/lib/db/prisma";
+import { lockEventRow, prisma } from "@/lib/db/prisma";
 import { requireRole } from "@/lib/auth/session";
 import { recordAuditLog } from "@/lib/audit/audit";
 import { handleRouteError, jsonError, jsonOk, parseJsonBody } from "@/lib/http/api-utils";
@@ -18,6 +18,47 @@ const patchEventSchema = z.object({
   status: z.nativeEnum(EventStatus).optional(),
   salesOpen: z.boolean().optional(),
 });
+
+export async function DELETE(_request: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const admin = await requireRole([UserRole.ADMIN]);
+    const { id } = await context.params;
+    return await prisma.$transaction(async (tx) => {
+      await lockEventRow(tx, id);
+      const event = await tx.event.findUnique({
+        where: { id },
+        select: {
+          title: true,
+          _count: { select: { orders: true, tickets: true, checkinLogs: true } },
+          ticketLots: {
+            where: { OR: [
+              { quantityReserved: { gt: 0 } }, { quantitySold: { gt: 0 } },
+              { orderItems: { some: {} } }, { reservations: { some: {} } },
+            ] },
+            select: { id: true },
+            take: 1,
+          },
+        },
+      });
+      if (!event) return jsonError("Evento não encontrado.", 404);
+      if (event.ticketLots.length || Object.values(event._count).some(Boolean)) {
+        return jsonError("Este evento tem pedidos, reservas, ingressos ou registros de entrada. Para interromper as vendas, pause o evento.", 409);
+      }
+      await tx.event.delete({ where: { id } });
+      await recordAuditLog({
+        actorUserId: admin.id,
+        actorRole: admin.role,
+        action: "ADMIN_EVENT_DELETED",
+        entityType: "Event",
+        entityId: id,
+        summary: `Evento apagado: ${event.title}`,
+      }, tx);
+      return jsonOk({ deleted: true });
+    });
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
 
 export async function PATCH(
   request: Request,

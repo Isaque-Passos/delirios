@@ -261,7 +261,9 @@ export function AdminPanelClient() {
       return;
     }
     setData(json);
-    if (json.events.length > 0 && !lotEventId) setLotEventId(json.events[0].id);
+    if (!json.events.some((event: { id: string }) => event.id === lotEventId)) {
+      setLotEventId(json.events[0]?.id ?? "");
+    }
     if (json.products.length > 0 && !varProdId) setVarProdId(json.products[0].id);
     setSetInstagram(json.settings.instagramHandle);
     setSetEmail(json.settings.officialEmail ?? "");
@@ -594,6 +596,21 @@ export function AdminPanelClient() {
                         {ev.salesOpen ? "Pausar vendas" : "Reabrir vendas"}
                       </button>
                     )}
+                    <button
+                      type="button"
+                      className="btn btn-danger"
+                      style={{ minHeight: "38px", padding: "6px 12px" }}
+                      onClick={async () => {
+                        if (!window.confirm(`Apagar “${ev.title}”, seus lotes e vínculos de portaria? Essa ação é irreversível.`)) return;
+                        const ok = await runAction(
+                          () => fetch(`/api/admin/events/${ev.id}`, { method: "DELETE" }),
+                          "Evento apagado."
+                        );
+                        if (ok && editingEventId === ev.id) setEditingEventId(null);
+                      }}
+                    >
+                      Apagar evento
+                    </button>
                   </div>
                 </div>
 

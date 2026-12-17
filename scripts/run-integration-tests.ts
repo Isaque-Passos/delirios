@@ -1,5 +1,4 @@
 import { execSync, spawnSync } from "node:child_process";
-import path from "node:path";
 import { startEmbeddedPostgres, type EmbeddedPgHandle } from "./embedded-pg-helper";
 
 async function main() {
@@ -37,15 +36,9 @@ async function main() {
       stdio: "inherit",
     });
 
-    const vitestBin = path.resolve(
-      process.cwd(),
-      process.platform === "win32" ? "node_modules/.bin/vitest.cmd" : "node_modules/.bin/vitest"
-    );
-
-    const res = spawnSync(vitestBin, ["run"], {
+    const res = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run"], {
       env: testEnv,
       stdio: "inherit",
-      shell: process.platform === "win32",
     });
 
     process.exitCode = res.status ?? 1;
