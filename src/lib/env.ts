@@ -54,17 +54,29 @@ export function getEnv() {
       ? authSecret
       : "dev-local-secret-atletica-delirio-unsafe-for-prod";
 
+  const isProduction = appEnv === "production";
+  const mpAccessToken = (process.env.MP_ACCESS_TOKEN ?? "").trim();
+  const mpWebhookSecret = (process.env.MP_WEBHOOK_SECRET ?? "").trim();
+  const mpUsesTestToken = mpAccessToken.startsWith("TEST-");
+
   return {
     appEnv,
-    isProduction: appEnv === "production",
+    isProduction,
     appBaseUrl: (process.env.APP_BASE_URL ?? "http://localhost:3100").replace(/\/$/, ""),
     authSecret: effectiveAuthSecret,
     salesEnabledEnv: readBool(process.env.SALES_ENABLED, false),
     receivingAccountReady: readBool(process.env.RECEIVING_ACCOUNT_READY, false),
     paymentMode,
-    mpAccessToken: process.env.MP_ACCESS_TOKEN ?? "",
-    mpWebhookSecret: process.env.MP_WEBHOOK_SECRET ?? "",
-    mpReceivingAccountId: process.env.MP_RECEIVING_ACCOUNT_ID ?? "",
+    mpAccessToken,
+    mpWebhookSecret,
+    mpReceivingAccountId: (process.env.MP_RECEIVING_ACCOUNT_ID ?? "").trim(),
+    mpUsesTestToken,
+    // Sem a chave do webhook o cliente pagaria e o aviso seria recusado; com token de teste em
+    // produção, ingressos sairiam sem dinheiro de verdade. Nos dois casos o checkout fica fechado.
+    mercadoPagoReady:
+      paymentMode === "mercadopago" &&
+      Boolean(mpAccessToken && mpWebhookSecret) &&
+      !(isProduction && mpUsesTestToken),
     reservationTtlMinutes: readInt(process.env.RESERVATION_TTL_MINUTES, 15),
     emailMode,
     emailFrom: process.env.EMAIL_FROM ?? "Atlética Delírio <nao-responda@exemplo.invalid>",

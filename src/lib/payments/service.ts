@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import {
   InventoryMovementType,
   OrderStatus,
@@ -26,6 +27,7 @@ import { renderEmail } from "@/lib/email/templates";
 import { syncProcessingRefunds } from "@/lib/cancellations/service";
 import {
   PixGatewayAmbiguousError,
+  PixPaymentNotFoundError,
   resolvePixPaymentGateway,
   verifyMercadoPagoSignature,
   type CreatePixPaymentResult,
@@ -41,6 +43,44 @@ export class PaymentDomainError extends Error {
 }
 
 const IN_FLIGHT_RETRY_COOLDOWN_MS = 15_000;
+
+/**
+ * O Mercado Pago só aceita vencimento entre 30 minutos e 30 dias após a criação da cobrança, e a
+ * reserva costuma durar menos (15 min). A cobrança vence no provedor depois da reserva, com 1 min
+ * de folga, e é cancelada assim que a reserva é liberada. O valor parte do fim da reserva para que
+ * uma nova tentativa com a mesma chave idempotente envie exatamente o mesmo corpo.
+ */
+const PROVIDER_EXPIRY_AFTER_RESERVATION_MS = 31 * 60_000;
+
+/** Intervalo mínimo entre consultas ao provedor feitas pela página do pedido. */
+const PROVIDER_POLL_INTERVAL_MS = 10_000;
+
+/** Executa depois da resposta HTTP; fora de uma requisição (testes, scripts), executa na hora. */
+async function runAfterResponse(task: () => Promise<void>): Promise<void> {
+  try {
+    after(task);
+  } catch {
+    await task();
+  }
+}
+
+/** Cancela no provedor as cobranças de uma reserva liberada. Falhas não desfazem a liberação. */
+async function cancelPixAtProvider(providerPaymentIds: string[]): Promise<void> {
+  if (providerPaymentIds.length === 0) return;
+  await runAfterResponse(async () => {
+    try {
+      const gateway = resolvePixPaymentGateway();
+      for (const id of providerPaymentIds) {
+        // Se já foi paga, o cancelamento é recusado e o webhook cuida da reconciliação
+        await gateway.cancelPayment?.(id).catch((err) => {
+          console.warn("[PIX CANCEL]", id, err instanceof Error ? err.message : err);
+        });
+      }
+    } catch (err) {
+      console.warn("[PIX CANCEL]", err instanceof Error ? err.message : err);
+    }
+  });
+}
 
 function isAmbiguousGatewayFailure(err: unknown): boolean {
   if (err instanceof PixGatewayAmbiguousError) return true;
@@ -115,12 +155,17 @@ export async function releaseOrderReservationById(
   orderTargetStatus: OrderStatus,
   now = new Date()
 ): Promise<boolean> {
-  return prisma.$transaction(async (tx) => {
+  let providerPaymentIdsToCancel: string[] = [];
+  const released = await prisma.$transaction(async (tx) => {
     await lockOrderRow(tx, orderId);
     const order = await tx.order.findUnique({
       where: { id: orderId },
       include: {
         reservations: { where: { status: ReservationStatus.ACTIVE } },
+        paymentAttempts: {
+          where: { status: PaymentAttemptStatus.PENDING, provider: PaymentProvider.MERCADO_PAGO },
+          select: { providerPaymentId: true },
+        },
       },
     });
 
@@ -156,8 +201,14 @@ export async function releaseOrderReservationById(
       },
     });
 
+    providerPaymentIdsToCancel = order.paymentAttempts
+      .map((attempt) => attempt.providerPaymentId)
+      .filter((id): id is string => Boolean(id));
     return true;
   });
+
+  await cancelPixAtProvider(providerPaymentIdsToCancel);
+  return released;
 }
 
 async function releaseActiveReservationsTx(
@@ -342,6 +393,10 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
     }
 
     if (!gatewayResult) {
+      const reservationEndsAt =
+        prep.order.reservationExpiresAt ??
+        prep.attempt.expiresAt ??
+        new Date(Date.now() + env.reservationTtlMinutes * 60_000);
       gatewayResult = await gateway.createPixPayment({
         orderId: prep.order.id,
         orderCode: prep.order.code,
@@ -349,12 +404,18 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
         description: `Atlética Delírio - Pedido ${prep.order.code}`,
         payerName: prep.order.buyerNameSnapshot,
         payerEmail: prep.order.buyerEmailSnapshot,
-        expiresAt:
-          prep.attempt.expiresAt ?? new Date(Date.now() + env.reservationTtlMinutes * 60_000),
+        expiresAt: new Date(reservationEndsAt.getTime() + PROVIDER_EXPIRY_AFTER_RESERVATION_MS),
         idempotencyKey: prep.attempt.idempotencyKey,
-        notificationUrl: `${env.appBaseUrl}/api/payments/webhook/mercadopago`,
+        notificationUrl: `${env.appBaseUrl}/api/payments/webhook/mercadopago?source_news=webhooks`,
       });
     }
+
+    // Para o comprador vale o prazo da reserva, não o vencimento mais longo exigido pelo provedor
+    const reservationExpiresAt = prep.order.reservationExpiresAt;
+    const attemptExpiresAt =
+      reservationExpiresAt && reservationExpiresAt < gatewayResult.expiresAt
+        ? reservationExpiresAt
+        : gatewayResult.expiresAt;
 
     const updated = await prisma.paymentAttempt.update({
       where: { id: prep.attempt.id },
@@ -367,7 +428,7 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
         pixQrCode: gatewayResult.pixQrCode,
         pixQrCodeBase64: gatewayResult.pixQrCodeBase64,
         pixTicketUrl: gatewayResult.pixTicketUrl,
-        expiresAt: gatewayResult.expiresAt,
+        expiresAt: attemptExpiresAt,
         lastCheckedAt: new Date(),
       },
     });
@@ -410,7 +471,12 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
       summary: `Falha ao gerar Pix para pedido ${prep.order.code} (reserva preservada; chave idempotente mantida)`,
     }).catch(() => undefined);
 
-    throw new PaymentDomainError(`Não foi possível gerar o Pix agora: ${detail}`, ambiguous ? 504 : 502);
+    // O detalhe técnico do provedor fica no log e no painel, não na tela do comprador
+    console.error("[PIX CREATE]", prep.order.code, detail);
+    throw new PaymentDomainError(
+      "Não foi possível gerar o Pix agora. Tente novamente em instantes.",
+      ambiguous ? 504 : 502
+    );
   }
 }
 
@@ -502,9 +568,31 @@ export async function processMercadoPagoWebhook(params: {
       },
     }));
 
+  const ignore = async (reason: string) => {
+    await prisma.webhookEvent.update({
+      where: { id: webhookRow.id },
+      data: { status: WebhookStatus.PROCESSED, errorMessage: reason, processedAt: new Date() },
+    });
+    return {
+      status: "IGNORED" as const,
+      webhookEventId: webhookRow.id,
+      reason,
+      reconciliationResult: undefined,
+    };
+  };
+
+  const topic = params.payload.type;
+  if (typeof topic === "string" && topic !== "payment") {
+    return ignore(`Tópico ${topic.slice(0, 60)} não é usado pelo site`);
+  }
+
   try {
     const gateway = resolvePixPaymentGateway();
     const fetched = await gateway.fetchPayment(resourceId);
+    if (!(await isPaymentFromThisSite(fetched))) {
+      // A mesma conta pode receber por fora do site. Responder com erro faria o aviso se repetir por dias.
+      return await ignore("Pagamento não pertence a um pedido do site");
+    }
     const result = await applyVerifiedPaymentUpdate(fetched);
 
     await prisma.webhookEvent.update({
@@ -521,6 +609,9 @@ export async function processMercadoPagoWebhook(params: {
       reconciliationResult: result,
     };
   } catch (err) {
+    if (err instanceof PixPaymentNotFoundError) {
+      return ignore(err.message);
+    }
     const message = err instanceof Error ? err.message : "Erro ao processar webhook";
     await prisma.webhookEvent.update({
       where: { id: webhookRow.id },
@@ -531,6 +622,62 @@ export async function processMercadoPagoWebhook(params: {
       },
     });
     throw err;
+  }
+}
+
+async function isPaymentFromThisSite(fetched: FetchedPixPayment): Promise<boolean> {
+  const attempt = await prisma.paymentAttempt.findFirst({
+    where: { provider: fetched.provider, providerPaymentId: fetched.providerPaymentId },
+    select: { id: true },
+  });
+  if (attempt) return true;
+  if (!fetched.externalReference) return false;
+  const order = await prisma.order.findUnique({
+    where: { id: fetched.externalReference },
+    select: { id: true },
+  });
+  return Boolean(order);
+}
+
+/**
+ * Consulta o provedor quando o comprador está com a página do pedido aberta, para confirmar o
+ * pagamento mesmo se o webhook atrasar ou falhar. Devolve true se o pedido pode ter mudado.
+ */
+export async function refreshPendingPixPayment(orderId: string): Promise<boolean> {
+  const attempt = await prisma.paymentAttempt.findFirst({
+    where: {
+      orderId,
+      provider: PaymentProvider.MERCADO_PAGO,
+      status: PaymentAttemptStatus.PENDING,
+      providerPaymentId: { not: null },
+    },
+    orderBy: { createdAt: "desc" },
+    select: { id: true, providerPaymentId: true },
+  });
+  if (!attempt?.providerPaymentId) return false;
+
+  // Reserva a vez desta consulta: abas e requisições simultâneas não multiplicam chamadas ao provedor
+  const now = new Date();
+  const claimed = await prisma.paymentAttempt.updateMany({
+    where: {
+      id: attempt.id,
+      OR: [
+        { lastCheckedAt: null },
+        { lastCheckedAt: { lte: new Date(now.getTime() - PROVIDER_POLL_INTERVAL_MS) } },
+      ],
+    },
+    data: { lastCheckedAt: now },
+  });
+  if (claimed.count === 0) return false;
+
+  try {
+    const fetched = await resolvePixPaymentGateway().fetchPayment(attempt.providerPaymentId);
+    if (fetched.status === PaymentAttemptStatus.PENDING) return false;
+    await applyVerifiedPaymentUpdate(fetched);
+    return true;
+  } catch (err) {
+    console.warn("[PIX POLL]", orderId, err instanceof Error ? err.message : err);
+    return false;
   }
 }
 
@@ -760,6 +907,9 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
 
     // Pagamento tardio após expiração/liberação da reserva -> NÃO emite ingresso nem baixa estoque!
     if (!reservationStillValid) {
+      // Reserva vencida que ninguém liberou ainda: devolve o estoque, já que a limpeza automática
+      // só olha pedidos aguardando pagamento e não encontraria mais este.
+      await releaseActiveReservationsTx(tx, order.id, activeReservations, ReservationStatus.EXPIRED, now);
       await tx.order.update({
         where: { id: order.id },
         data: { status: OrderStatus.NEEDS_RECONCILIATION },
