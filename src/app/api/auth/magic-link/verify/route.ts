@@ -1,24 +1,29 @@
-import { NextResponse } from "next/server";
 import {
   consumeMagicLoginToken,
   createSessionRecord,
   setSessionCookie,
 } from "@/lib/auth/session";
-import { getEnv } from "@/lib/env";
 
+/** Redireciona dentro do mesmo domínio em que a pessoa está, para o cookie de sessão valer. */
+function seeOther(path: string) {
+  return new Response(null, { status: 303, headers: { Location: path } });
+}
+
+/** Links antigos apontam para cá: leva à página de confirmação sem gastar o token. */
 export async function GET(request: Request) {
-  const url = new URL(request.url);
-  const token = url.searchParams.get("token")?.trim() ?? "";
-  const env = getEnv();
+  const token = new URL(request.url).searchParams.get("token")?.trim();
+  if (!token) return seeOther("/entrar?erro=link-invalido");
+  return seeOther(`/entrar/confirmar?token=${encodeURIComponent(token)}`);
+}
 
-  if (!token) {
-    return NextResponse.redirect(new URL("/entrar?erro=link-invalido", env.appBaseUrl));
-  }
+export async function POST(request: Request) {
+  const form = await request.formData().catch(() => null);
+  const value = form?.get("token");
+  const token = typeof value === "string" ? value.trim() : "";
+  if (!token) return seeOther("/entrar?erro=link-invalido");
 
   const user = await consumeMagicLoginToken(token);
-  if (!user) {
-    return NextResponse.redirect(new URL("/entrar?erro=link-expirado", env.appBaseUrl));
-  }
+  if (!user) return seeOther("/entrar?erro=link-expirado");
 
   const { jwt, expiresAt } = await createSessionRecord({
     userId: user.id,
@@ -27,5 +32,5 @@ export async function GET(request: Request) {
   });
   await setSessionCookie(jwt, expiresAt);
 
-  return NextResponse.redirect(new URL("/minha-conta", env.appBaseUrl));
+  return seeOther("/minha-conta");
 }

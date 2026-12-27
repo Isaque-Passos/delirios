@@ -30,7 +30,11 @@ O sistema encapsula o gateway em `src/lib/payments/provider.ts` e suporta dois m
 Encapsulado em `src/lib/email/mailer.ts` via `EMAIL_MODE`:
 - `outbox`: apenas grava em `EmailLog` e imprime no log local (padrão seguro em desenvolvimento e testes; nunca envia mensagens reais para clientes).
 - `smtp`: usa `nodemailer` com `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`.
-- `resend`: usa API HTTP do Resend com `RESEND_API_KEY`.
+- `resend`: usa API HTTP do Resend com `RESEND_API_KEY`. É o modo usado em produção.
+
+Para ligar em produção: verificar o domínio em resend.com/domains (os registros DNS vão na zona do Registro.br), criar uma chave com permissão só de envio e definir na Vercel, em Production, `EMAIL_MODE=resend`, `EMAIL_FROM="Atlética Delírio <nao-responda@atleticadelirio.com.br>"` e `RESEND_API_KEY`. Depois, refazer o deploy. O plano grátis envia até 100 e-mails por dia e 3.000 por mês.
+
+As respostas dos compradores vão para o e-mail oficial cadastrado em Configurações no painel. O link de login abre `/entrar/confirmar`, e só o clique no botão gasta o link, porque alguns provedores de e-mail abrem links sozinhos.
 
 Falhas no provedor de e-mail são gravadas em `EmailLog` com status `FAILED` **sem cancelar ou perder a compra confirmada**.
 
