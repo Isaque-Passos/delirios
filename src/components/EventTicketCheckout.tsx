@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { formatCentsBRL } from "@/lib/format";
 
@@ -237,6 +238,14 @@ export function EventTicketCheckout({
             {formatCentsBRL(totalCents)}
           </p>
         </div>
+
+        <p style={{ fontSize: "12px", color: "var(--muted)", marginBottom: 0 }}>
+          Seus dados serão usados para processar o pedido, conforme a{" "}
+          <Link href="/privacidade" target="_blank" style={{ color: "var(--gold)", textDecoration: "underline" }}>
+            Política de Privacidade
+          </Link>
+          .
+        </p>
 
         <button
           type="submit"

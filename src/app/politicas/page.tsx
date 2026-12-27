@@ -1,3 +1,4 @@
+import Link from "next/link";
 import { formatCentsBRL } from "@/lib/format";
 import { getSiteSettings } from "@/lib/settings/settings";
 
@@ -58,13 +59,14 @@ export default async function PoliticasPage() {
             <h2 style={{ fontSize: "30px", color: "var(--wine)", marginBottom: "10px" }}>
               Privacidade e uso de dados
             </h2>
-            {settings.privacyPolicyText ? (
-              <p style={{ whiteSpace: "pre-line", marginBottom: 0 }}>{settings.privacyPolicyText}</p>
-            ) : (
-              <p style={{ color: "var(--ink-muted)", marginBottom: 0 }}>
-                Coletamos apenas os dados necessários para identificar o comprador, emitir ingressos com QR Code sem dados pessoais expostos, processar pagamentos Pix e entregar pedidos em Araxá/MG. O texto jurídico completo será publicado após revisão da organização.
-              </p>
-            )}
+            <p style={{ marginBottom: 0 }}>
+              Coletamos apenas os dados necessários para identificar o comprador, emitir ingressos, processar pagamentos Pix e
+              entregar pedidos. Veja tudo sobre seus direitos, cookies e como pedir a exclusão dos seus dados na{" "}
+              <Link href="/privacidade" style={{ textDecoration: "underline", fontWeight: 600 }}>
+                Política de Privacidade (LGPD)
+              </Link>
+              .
+            </p>
           </article>
         </div>
       </div>
