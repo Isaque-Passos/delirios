@@ -26,8 +26,23 @@ export interface EmailTransportAdapter {
   deliver(input: SendEmailInput): Promise<{ messageId: string }>;
 }
 
+/** Modo que só registra o e-mail, sem enviar. */
+export const OUTBOX_PROVIDER = "outbox_homologation";
+
+/** Limite de espera do provedor, para não travar o login nem o webhook do Pix. */
+const SEND_TIMEOUT_MS = 10_000;
+
+/** O remetente não recebe mensagens; respostas vão para o e-mail oficial das Configurações. */
+async function getReplyTo(): Promise<string | undefined> {
+  const settings = await prisma.siteSettings.findUnique({
+    where: { id: "default" },
+    select: { officialEmail: true },
+  });
+  return settings?.officialEmail || undefined;
+}
+
 class OutboxTransportAdapter implements EmailTransportAdapter {
-  readonly providerName = "outbox_homologation";
+  readonly providerName = OUTBOX_PROVIDER;
 
   async deliver(input: SendEmailInput): Promise<{ messageId: string }> {
     const messageId = `outbox-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -48,11 +63,15 @@ class SmtpTransportAdapter implements EmailTransportAdapter {
       port: env.smtpPort,
       secure: env.smtpSecure,
       auth: env.smtpUser ? { user: env.smtpUser, pass: env.smtpPass } : undefined,
+      connectionTimeout: SEND_TIMEOUT_MS,
+      greetingTimeout: SEND_TIMEOUT_MS,
+      socketTimeout: SEND_TIMEOUT_MS,
     });
 
     const info = await transporter.sendMail({
       from: env.emailFrom,
       to: input.to,
+      replyTo: await getReplyTo(),
       subject: input.subject,
       text: input.text,
       html: input.html,
@@ -78,10 +97,12 @@ class ResendTransportAdapter implements EmailTransportAdapter {
       body: JSON.stringify({
         from: env.emailFrom,
         to: [input.to],
+        reply_to: await getReplyTo(),
         subject: input.subject,
         text: input.text,
         html: input.html,
       }),
+      signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
     });
 
     if (!response.ok) {
@@ -152,6 +173,7 @@ export async function sendTransactionalEmail(input: SendEmailInput): Promise<Ema
     };
   } catch (err) {
     const errorMessage = err instanceof Error ? err.message : "Erro desconhecido ao enviar e-mail";
+    console.error(`[EMAIL] Falha no envio (${transport.providerName}, ${input.template}, log ${log.id}): ${errorMessage}`);
     await prisma.emailLog.update({
       where: { id: log.id },
       data: {

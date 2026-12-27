@@ -6,7 +6,8 @@ import {
 } from "@/lib/auth/session";
 import { checkRateLimit, hashClientIdentifier } from "@/lib/audit/audit";
 import { getEnv } from "@/lib/env";
-import { sendTransactionalEmail } from "@/lib/email/mailer";
+import { OUTBOX_PROVIDER, sendTransactionalEmail } from "@/lib/email/mailer";
+import { renderEmail } from "@/lib/email/templates";
 import { handleRouteError, jsonError, jsonOk, parseJsonBody } from "@/lib/http/api-utils";
 
 const magicSchema = z.object({
@@ -38,14 +39,28 @@ export async function POST(request: Request) {
     }
     const { email, rawToken } = await createMagicLoginToken(body.email);
     const env = getEnv();
-    const verifyUrl = `${env.appBaseUrl}/api/auth/magic-link/verify?token=${encodeURIComponent(rawToken)}`;
+    const verifyUrl = `${env.appBaseUrl}/entrar/confirmar?token=${encodeURIComponent(rawToken)}`;
 
-    await sendTransactionalEmail({
+    const sent = await sendTransactionalEmail({
       to: email,
       subject: "Atlética Delírio — Seu link temporário de acesso",
-      text: `Use o link abaixo (válido por 15 minutos e de uso único) para entrar na sua área do comprador:\n\n${verifyUrl}\n\nSe você não solicitou este acesso, ignore este e-mail.`,
+      ...renderEmail({
+        heading: "Seu link de acesso",
+        paragraphs: ["Use o link abaixo para entrar na sua área do comprador. Ele vale por 15 minutos e só funciona uma vez."],
+        action: { label: "Entrar na minha conta", url: verifyUrl },
+        footnote: "Se você não pediu este acesso, ignore este e-mail.",
+      }),
       template: "magic_link",
     });
+
+    // Vale para qualquer endereço, com ou sem conta, então não revela quem é cadastrado.
+    const notDelivered = sent.provider === OUTBOX_PROVIDER && env.appEnv !== "development";
+    if (sent.status === "FAILED" || notDelivered) {
+      return jsonError(
+        "Não conseguimos enviar o e-mail agora. Tente de novo em alguns minutos ou entre com sua senha.",
+        503
+      );
+    }
 
     // Nunca revela se o e-mail já possuía conta. A prévia do link só aparece no desenvolvimento local:
     // em homologação (que pode estar pública) ela permitia entrar na conta de qualquer e-mail, inclusive admin.

@@ -22,6 +22,7 @@ import { generateOpaqueToken } from "@/lib/auth/session";
 import { generateUniqueReadableCode } from "@/lib/codes";
 import { formatCentsBRL } from "@/lib/format";
 import { sendTransactionalEmail } from "@/lib/email/mailer";
+import { renderEmail } from "@/lib/email/templates";
 import { syncProcessingRefunds } from "@/lib/cancellations/service";
 import {
   PixGatewayAmbiguousError,
@@ -927,7 +928,14 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
     await sendTransactionalEmail({
       to: info.buyerEmail,
       subject: `Atlética Delírio — Pedido ${info.orderCode} confirmado`,
-      text: `Olá, ${info.buyerName}! Seu pagamento de ${formatCentsBRL(info.totalCents)} para o pedido ${info.orderCode} foi confirmado.\n\n${ticketSummary}`,
+      ...renderEmail({
+        heading: "Pagamento confirmado",
+        paragraphs: [
+          `Olá, ${info.buyerName}! Seu pagamento de ${formatCentsBRL(info.totalCents)} para o pedido ${info.orderCode} foi confirmado.`,
+          ticketSummary,
+        ],
+        action: { label: "Abrir minha conta", url: `${getEnv().appBaseUrl}/minha-conta` },
+      }),
       template: "order_confirmed",
       orderId: info.orderId,
       userId: info.userId,
