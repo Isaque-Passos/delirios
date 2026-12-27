@@ -789,6 +789,7 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
   });
 
   it("limita links mágicos por destinatário mesmo com IPs diferentes", async () => {
+    setEmailTransportForTests({ providerName: "test-mail", async deliver() { return { messageId: "test" }; } });
     const { POST } = await import("@/app/api/auth/magic-link/route");
     let ip = 0;
     const client = vi.spyOn(session, "getRequestClientKey").mockImplementation(async () => `magic-ip-${++ip}`);

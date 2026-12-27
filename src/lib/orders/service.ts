@@ -12,6 +12,7 @@ import {
   lockEventRow,
   lockProductVariantRows,
   lockTicketLotRows,
+  lockUserRow,
   prisma,
   type DbTx,
 } from "@/lib/db/prisma";
@@ -114,14 +115,23 @@ async function resolveOrderBuyerUserTx(
   }
 ) {
   if (input.authenticatedUserId) {
+    await lockUserRow(tx, input.authenticatedUserId);
     const authUser = await tx.user.findUnique({ where: { id: input.authenticatedUserId } });
     if (authUser && authUser.active) {
       return authUser;
     }
+    throw new OrderDomainError("Sua conta não está ativa. Entre novamente para comprar.", 401);
   }
 
   const email = normalizeEmail(input.buyerEmail);
   let user = await tx.user.findUnique({ where: { email } });
+  if (user) {
+    await lockUserRow(tx, user.id);
+    user = await tx.user.findUnique({ where: { id: user.id } });
+    if (!user || !user.active || user.email !== email) {
+      throw new OrderDomainError("Não é possível comprar com esta conta.", 409);
+    }
+  }
   if (!user) {
     user = await tx.user.create({
       data: {

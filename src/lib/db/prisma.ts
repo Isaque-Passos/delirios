@@ -21,6 +21,10 @@ if (process.env.NODE_ENV !== "production") {
 
 export type DbTx = Prisma.TransactionClient;
 
+export async function lockUserRow(tx: DbTx, userId: string): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM "User" WHERE id = ${userId} FOR UPDATE`;
+}
+
 /** Bloqueia uma linha para atualização exclusiva dentro da transação PostgreSQL. */
 export async function lockOrderRow(tx: DbTx, orderId: string): Promise<void> {
   await tx.$queryRaw`SELECT id FROM "Order" WHERE id = ${orderId} FOR UPDATE`;

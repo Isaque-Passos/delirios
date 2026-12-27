@@ -845,6 +845,29 @@ ALTER TABLE "Order"
   );
 
 -- ---------------------------------------------------------------------
+-- Migration 20261214000000_rls_supabase
+-- ---------------------------------------------------------------------
+-- Liga Row Level Security (RLS) em todas as tabelas do schema public.
+--
+-- No Supabase, toda tabela do schema public também fica acessível pela API REST
+-- automática (PostgREST) usando a chave "anon", que não é secreta. Sem RLS, quem
+-- tivesse a URL do projeto e essa chave poderia ler e alterar usuários, pedidos,
+-- ingressos etc. direto pela API, sem passar pelo site.
+--
+-- O site acessa o banco pelo Prisma com o usuário dono das tabelas (postgres), que
+-- ignora RLS. Por isso nenhuma policy é criada: o site continua funcionando e a API
+-- pública fica sem acesso a nada. Em PostgreSQL comum (testes, local) isso é inofensivo.
+DO $$
+DECLARE
+  r record;
+BEGIN
+  FOR r IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+    EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', r.tablename);
+  END LOOP;
+END
+$$;
+
+-- ---------------------------------------------------------------------
 -- Migration 20261215000000_lgpd_privacidade
 -- ---------------------------------------------------------------------
 -- LGPD: registro de ciência da Política de Privacidade e anonimização de conta a pedido do titular
@@ -866,17 +889,18 @@ CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
     "started_at"            TIMESTAMPTZ NOT NULL DEFAULT now(),
     "applied_steps_count"   INTEGER NOT NULL DEFAULT 0
 );
-INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count") VALUES ('a039d0b8-c715-444f-a6d4-cf1184c4653c', 'acb7c33608c20d39ae43bbcd305a53fcf1aec529544ee7491cb3cf6ba86b85ed', now(), '20261203000000_init', now(), 1);
-INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count") VALUES ('429a058c-a3e0-4993-9da0-32c53838b513', 'c03bf2593b75ea250599c8294ff0305c7d41dd96b6a40c8184ac01bcb0b88257', now(), '20261215000000_lgpd_privacidade', now(), 1);
+INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count") VALUES ('03431f21-919a-46ec-ad1d-f1e72ab274ac', 'a587eeaabf4dac92a22e41d6e6f5c5a0bff167a57282c7e1c6d946f0c3cc05fb', now(), '20261203000000_init', now(), 1);
+INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count") VALUES ('b134bb16-ac37-4ca9-96dd-144dd1d2a924', '381abb1f81cd3d87dd8ca1c91655e19c626156b2011fd9d7510ea6d9d0f0367d', now(), '20261214000000_rls_supabase', now(), 1);
+INSERT INTO "_prisma_migrations" ("id", "checksum", "finished_at", "migration_name", "started_at", "applied_steps_count") VALUES ('a92fa9d9-12bc-4d08-8d7f-506f6d15b64d', '7796cb13291b77c6e1b02420d0e3bd19c647d20954f472297c9c2b6367388938', now(), '20261215000000_lgpd_privacidade', now(), 1);
 
 -- ---------------------------------------------------------------------
 -- Dados base (seed de produção): configurações, Calourada em rascunho e
 -- produtos conceituais. Nenhuma senha ou conta é criada aqui.
 -- ---------------------------------------------------------------------
-INSERT INTO "SiteSettings" SELECT * FROM json_populate_record(NULL::"SiteSettings", '{"id":"default","athleticName":"Atlética Delírio","courseName":"Biomedicina","institutionName":"UNIARAXÁ","cityState":"Araxá/MG","instagramHandle":"@atleticadelirio_","officialEmail":null,"supportChannelNote":"Atendimento via chamados na área do comprador e Instagram oficial @atleticadelirio_.","aboutSummary":"A Atlética Delírio representa os estudantes de Biomedicina do UNIARAXÁ em Araxá/MG, promovendo festas, encontros e integração universitária abertos aos alunos e ao público.","aboutHistory":"","commissionJoinText":"A participação na Atlética Delírio é aberta a todos os alunos de Biomedicina. O ingresso na comissão organizadora ocorre mediante inscrição e votação interna quando houver abertura de vagas.","boardMembersJson":[],"privacyPolicyText":"","cancellationPolicyText":"","deliveryPolicyText":"","deliveryCity":"Araxá","deliveryState":"MG","deliveryFeeCents":null,"deliveryDeadlineText":null,"deliveryConfigReady":false,"reservationTtlMinutes":15,"salesEnabled":false,"receivingAccountSummary":"Conta recebedora e definição CPF/CNPJ pendentes de confirmação pela diretoria.","updatedAt":"2026-12-15T18:47:53.241"}') ON CONFLICT DO NOTHING;
-INSERT INTO "Event" SELECT * FROM json_populate_record(NULL::"Event", '{"id":"cmxp20p0f00007djn7wbk2ty9","slug":"calourada-de-biomedicina","title":"Calourada de Biomedicina — Atlética Delírio","description":"Primeiro encontro previsto para recepção dos novos alunos de Biomedicina do UNIARAXÁ, possivelmente no segundo dia de aulas. Data, local, horário e condições finais serão confirmados pela organização.","imageUrl":"/assets/mascote.jpg","venueName":"Local a confirmar em Araxá/MG","venueAddress":"A definir","city":"Araxá/MG","startsAt":null,"endsAt":null,"totalCapacity":100,"rulesText":"Evento em rascunho. Regras específicas, classificação e política de entrada serão publicadas após confirmação oficial.","status":"DRAFT","salesOpen":false,"isSample":false,"createdAt":"2026-12-15T18:47:53.247","updatedAt":"2026-12-15T18:47:53.247"}') ON CONFLICT DO NOTHING;
-INSERT INTO "Product" SELECT * FROM json_populate_record(NULL::"Product", '{"id":"cmxp20p0j00017djn8j69q7hr","slug":"conceito-camiseta-delirio","name":"Camiseta Delírio (Conceito)","description":"Proposta conceitual de camiseta preta com o escudo da Atlética Delírio. Modelagem, tecido, tamanhos, preço e quantidade ainda dependem de definição oficial.","imagesJson":["/assets/escudo.jpg"],"basePriceCents":null,"status":"DRAFT","isConcept":true,"isSample":false,"createdAt":"2026-12-15T18:47:53.252","updatedAt":"2026-12-15T18:47:53.252"}') ON CONFLICT DO NOTHING;
-INSERT INTO "Product" SELECT * FROM json_populate_record(NULL::"Product", '{"id":"cmxp20p0o00027djnbne3yk3k","slug":"conceito-caneca-delirio","name":"Caneca da Atlética Delírio (Conceito)","description":"Proposta conceitual de caneca vinho com a marca da Atlética Delírio. Formato, material, preço e tiragem serão definidos antes da abertura de vendas.","imagesJson":["/assets/escudo.jpg"],"basePriceCents":null,"status":"DRAFT","isConcept":true,"isSample":false,"createdAt":"2026-12-15T18:47:53.256","updatedAt":"2026-12-15T18:47:53.256"}') ON CONFLICT DO NOTHING;
-INSERT INTO "Product" SELECT * FROM json_populate_record(NULL::"Product", '{"id":"cmxp20p0q00037djn27yesrpp","slug":"conceito-kit-adesivos-delirio","name":"Kit de Adesivos Delírio (Conceito)","description":"Proposta conceitual de kit com o escudo oficial da Atlética Delírio. Formatos, acabamento, preço e estoque ainda serão confirmados.","imagesJson":["/assets/logo-delirios.png"],"basePriceCents":null,"status":"DRAFT","isConcept":true,"isSample":false,"createdAt":"2026-12-15T18:47:53.258","updatedAt":"2026-12-15T18:47:53.258"}') ON CONFLICT DO NOTHING;
+INSERT INTO "SiteSettings" SELECT * FROM json_populate_record(NULL::"SiteSettings", '{"id":"default","athleticName":"Atlética Delírio","courseName":"Biomedicina","institutionName":"UNIARAXÁ","cityState":"Araxá/MG","instagramHandle":"@atleticadelirio_","officialEmail":null,"supportChannelNote":"Atendimento via chamados na área do comprador e Instagram oficial @atleticadelirio_.","aboutSummary":"A Atlética Delírio representa os estudantes de Biomedicina do UNIARAXÁ em Araxá/MG, promovendo festas, encontros e integração universitária abertos aos alunos e ao público.","aboutHistory":"","commissionJoinText":"A participação na Atlética Delírio é aberta a todos os alunos de Biomedicina. O ingresso na comissão organizadora ocorre mediante inscrição e votação interna quando houver abertura de vagas.","boardMembersJson":[],"privacyPolicyText":"","cancellationPolicyText":"","deliveryPolicyText":"","deliveryCity":"Araxá","deliveryState":"MG","deliveryFeeCents":null,"deliveryDeadlineText":null,"deliveryConfigReady":false,"reservationTtlMinutes":15,"salesEnabled":false,"receivingAccountSummary":"Conta recebedora e definição CPF/CNPJ pendentes de confirmação pela diretoria.","updatedAt":"2026-12-27T17:25:53.306"}') ON CONFLICT DO NOTHING;
+INSERT INTO "Event" SELECT * FROM json_populate_record(NULL::"Event", '{"id":"cmy64dgs70000v1jcqw0ovf24","slug":"calourada-de-biomedicina","title":"Calourada de Biomedicina — Atlética Delírio","description":"Primeiro encontro previsto para recepção dos novos alunos de Biomedicina do UNIARAXÁ, possivelmente no segundo dia de aulas. Data, local, horário e condições finais serão confirmados pela organização.","imageUrl":"/assets/mascote.jpg","venueName":"Local a confirmar em Araxá/MG","venueAddress":"A definir","city":"Araxá/MG","startsAt":null,"endsAt":null,"totalCapacity":100,"rulesText":"Evento em rascunho. Regras específicas, classificação e política de entrada serão publicadas após confirmação oficial.","status":"DRAFT","salesOpen":false,"isSample":false,"createdAt":"2026-12-27T17:25:53.336","updatedAt":"2026-12-27T17:25:53.336"}') ON CONFLICT DO NOTHING;
+INSERT INTO "Product" SELECT * FROM json_populate_record(NULL::"Product", '{"id":"cmy64dgsu0001v1jcuqp36nm3","slug":"conceito-camiseta-delirio","name":"Camiseta Delírio (Conceito)","description":"Proposta conceitual de camiseta preta com o escudo da Atlética Delírio. Modelagem, tecido, tamanhos, preço e quantidade ainda dependem de definição oficial.","imagesJson":["/assets/escudo.jpg"],"basePriceCents":null,"status":"DRAFT","isConcept":true,"isSample":false,"createdAt":"2026-12-27T17:25:53.358","updatedAt":"2026-12-27T17:25:53.358"}') ON CONFLICT DO NOTHING;
+INSERT INTO "Product" SELECT * FROM json_populate_record(NULL::"Product", '{"id":"cmy64dgtr0002v1jc5dz1l9sn","slug":"conceito-caneca-delirio","name":"Caneca da Atlética Delírio (Conceito)","description":"Proposta conceitual de caneca vinho com a marca da Atlética Delírio. Formato, material, preço e tiragem serão definidos antes da abertura de vendas.","imagesJson":["/assets/escudo.jpg"],"basePriceCents":null,"status":"DRAFT","isConcept":true,"isSample":false,"createdAt":"2026-12-27T17:25:53.391","updatedAt":"2026-12-27T17:25:53.391"}') ON CONFLICT DO NOTHING;
+INSERT INTO "Product" SELECT * FROM json_populate_record(NULL::"Product", '{"id":"cmy64dgtx0003v1jckxtk4khr","slug":"conceito-kit-adesivos-delirio","name":"Kit de Adesivos Delírio (Conceito)","description":"Proposta conceitual de kit com o escudo oficial da Atlética Delírio. Formatos, acabamento, preço e estoque ainda serão confirmados.","imagesJson":["/assets/logo-delirios.png"],"basePriceCents":null,"status":"DRAFT","isConcept":true,"isSample":false,"createdAt":"2026-12-27T17:25:53.397","updatedAt":"2026-12-27T17:25:53.397"}') ON CONFLICT DO NOTHING;
 
 COMMIT;

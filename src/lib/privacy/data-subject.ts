@@ -16,7 +16,7 @@ import {
   TicketStatus,
   UserRole,
 } from "@prisma/client";
-import { prisma } from "@/lib/db/prisma";
+import { lockUserRow, prisma, type DbTx } from "@/lib/db/prisma";
 import { recordAuditLog } from "@/lib/audit/audit";
 import { PRIVACY_POLICY_VERSION } from "@/lib/privacy/policy";
 
@@ -178,17 +178,17 @@ const OPEN_REFUND_STATUSES: RefundStatus[] = [RefundStatus.PENDING, RefundStatus
  * Motivos que impedem a exclusão agora (para o titular não perder o que comprou
  * nem deixar um reembolso sem destino). Lista vazia = pode excluir.
  */
-export async function getAccountDeletionBlockers(userId: string, now = new Date()): Promise<string[]> {
+export async function getAccountDeletionBlockers(userId: string, now = new Date(), db: DbTx = prisma): Promise<string[]> {
   const blockers: string[] = [];
 
   const [openOrders, openDeliveries, openCancellations, openRefunds, futureTickets] = await Promise.all([
-    prisma.order.count({ where: { userId, status: { in: OPEN_ORDER_STATUSES } } }),
-    prisma.delivery.count({
+    db.order.count({ where: { userId, status: { in: OPEN_ORDER_STATUSES } } }),
+    db.delivery.count({
       where: { order: { userId, status: OrderStatus.PAID }, status: { in: OPEN_DELIVERY_STATUSES } },
     }),
-    prisma.cancellationRequest.count({ where: { userId, status: { in: OPEN_CANCELLATION_STATUSES } } }),
-    prisma.refund.count({ where: { order: { userId }, status: { in: OPEN_REFUND_STATUSES } } }),
-    prisma.ticket.count({
+    db.cancellationRequest.count({ where: { userId, status: { in: OPEN_CANCELLATION_STATUSES } } }),
+    db.refund.count({ where: { order: { userId }, status: { in: OPEN_REFUND_STATUSES } } }),
+    db.ticket.count({
       where: {
         ownerUserId: userId,
         status: TicketStatus.VALID,
@@ -219,31 +219,35 @@ export async function getAccountDeletionBlockers(userId: string, now = new Date(
  * financeiros mínimos exigidos por lei.
  */
 export async function anonymizeUserAccount(userId: string) {
-  const user = await prisma.user.findUnique({ where: { id: userId } });
-  if (!user || user.anonymizedAt) throw new PrivacyDomainError("Conta não encontrada.", 404);
-  if (user.role !== UserRole.BUYER) {
-    throw new PrivacyDomainError(
-      "Contas da organização (admin ou portaria) devem ser desativadas por outro administrador.",
-      403
-    );
-  }
-
-  const blockers = await getAccountDeletionBlockers(userId);
-  if (blockers.length > 0) {
-    throw new PrivacyDomainError(
-      `Ainda não é possível excluir sua conta: ${blockers.join(" ")} Tente de novo depois que isso for concluído ou fale com o suporte.`,
-      409
-    );
-  }
-
-  const anonEmail = anonymizedEmailFor(userId);
-  const now = new Date();
-
   await prisma.$transaction(async (tx) => {
+    await lockUserRow(tx, userId);
+    const user = await tx.user.findUnique({ where: { id: userId } });
+    if (!user || user.anonymizedAt) throw new PrivacyDomainError("Conta não encontrada.", 404);
+    if (user.role !== UserRole.BUYER) {
+      throw new PrivacyDomainError(
+        "Contas da organização (admin ou portaria) devem ser desativadas por outro administrador.",
+        403
+      );
+    }
+
+    const blockers = await getAccountDeletionBlockers(userId, new Date(), tx);
+    if (blockers.length > 0) {
+      throw new PrivacyDomainError(
+        `Ainda não é possível excluir sua conta: ${blockers.join(" ")} Tente de novo depois que isso for concluído ou fale com o suporte.`,
+        409
+      );
+    }
+
+    const anonEmail = anonymizedEmailFor(userId);
+    const now = new Date();
+
     await tx.session.deleteMany({ where: { userId } });
     await tx.authToken.deleteMany({ where: { OR: [{ userId }, { email: user.email }] } });
 
-    await tx.order.updateMany({ where: { userId }, data: { buyerPhoneSnapshot: null, notes: null } });
+    await tx.order.updateMany({
+      where: { userId },
+      data: { buyerNameSnapshot: ANONYMIZED_NAME, buyerEmailSnapshot: anonEmail, buyerPhoneSnapshot: null, notes: null },
+    });
 
     await tx.delivery.updateMany({
       where: { order: { userId } },

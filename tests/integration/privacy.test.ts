@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EventStatus, OrderStatus, UserRole } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
 import { hashPassword } from "@/lib/auth/session";
@@ -125,6 +125,8 @@ describe("LGPD — direitos do titular (PostgreSQL real)", () => {
     expect(ticket.holderEmail).toBe(anonymizedEmailFor(user.id));
     const orderAfter = await prisma.order.findUniqueOrThrow({ where: { id: order.id } });
     expect(orderAfter.buyerPhoneSnapshot).toBeNull();
+    expect.soft(orderAfter.buyerNameSnapshot).toBe(ANONYMIZED_NAME);
+    expect.soft(orderAfter.buyerEmailSnapshot).toBe(anonymizedEmailFor(user.id));
     expect(orderAfter.totalCents).toBe(order.totalCents); // registro financeiro mantido
 
     const audit = await prisma.auditLog.findFirst({ where: { action: "LGPD_ACCOUNT_ANONYMIZED", entityId: user.id } });
@@ -132,6 +134,31 @@ describe("LGPD — direitos do titular (PostgreSQL real)", () => {
 
     // Mesmo e-mail pode criar uma conta nova do zero
     expect(await prisma.user.findUnique({ where: { email: "titular@teste.local" } })).toBeNull();
+    await expect(createTicketOrder({
+      authenticatedUserId: user.id, buyerName: "Titular Teste", buyerEmail: "titular@teste.local",
+      eventId: ev.id, items: [{ ticketLotId: ev.ticketLots[0].id, quantity: 1 }],
+    })).rejects.toMatchObject({ status: 401 });
+  });
+
+  it("revalida pedidos criados entre a consulta de pendências e a transação de exclusão", async () => {
+    const ev = await createEvent();
+    const user = await prisma.user.create({
+      data: { name: "Comprador concorrente", email: "concorrente@teste.local", role: UserRole.BUYER },
+    });
+    const transact = prisma.$transaction.bind(prisma);
+    const hook = vi.spyOn(prisma, "$transaction").mockImplementationOnce(async (callback: any) => {
+      await createTicketOrder({
+        authenticatedUserId: user.id,
+        buyerName: user.name, buyerEmail: user.email, eventId: ev.id,
+        items: [{ ticketLotId: ev.ticketLots[0].id, quantity: 1 }],
+      });
+      return transact(callback);
+    });
+    try {
+      await expect(anonymizeUserAccount(user.id)).rejects.toMatchObject({ status: 409 });
+    } finally {
+      hook.mockRestore();
+    }
   });
 
   it("não permite que admin exclua a própria conta pelo fluxo do comprador", async () => {
