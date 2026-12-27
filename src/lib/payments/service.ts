@@ -449,7 +449,9 @@ export async function processMercadoPagoWebhook(params: {
           resourceId: resourceId || "missing",
           requestId: params.xRequestId,
           signatureValid: false,
-          payloadJson: params.payload as object,
+          // Não guarda o corpo de requisições com assinatura inválida: qualquer um pode
+          // chamar esta URL, e guardar o conteúdo deixaria encher o banco com lixo.
+          payloadJson: {},
           status: WebhookStatus.REJECTED,
           errorMessage: "Assinatura HMAC x-signature inválida ou ausente",
           processedAt: new Date(),
