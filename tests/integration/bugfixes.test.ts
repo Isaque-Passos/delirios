@@ -773,6 +773,55 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
     }
   });
 
+  it("limita login por conta mesmo com IPs diferentes", async () => {
+    const { POST } = await import("@/app/api/auth/login/route");
+    let ip = 0;
+    const client = vi.spyOn(session, "getRequestClientKey").mockImplementation(async () => `login-ip-${++ip}`);
+    try {
+      for (let i = 0; i < 11; i++) {
+        const response = await POST(new Request("http://localhost/api/auth/login", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "admin@teste.local", password: "senha-incorreta" }),
+        }));
+        expect(response.status).toBe(i < 10 ? 401 : 429);
+      }
+    } finally { client.mockRestore(); }
+  });
+
+  it("limita links mágicos por destinatário mesmo com IPs diferentes", async () => {
+    const { POST } = await import("@/app/api/auth/magic-link/route");
+    let ip = 0;
+    const client = vi.spyOn(session, "getRequestClientKey").mockImplementation(async () => `magic-ip-${++ip}`);
+    try {
+      for (let i = 0; i < 4; i++) {
+        const response = await POST(new Request("http://localhost/api/auth/magic-link", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email: "destinatario@teste.local" }),
+        }));
+        expect(response.status).toBe(200);
+      }
+      expect(await prisma.authToken.count({ where: { email: "destinatario@teste.local" } })).toBe(3);
+    } finally { client.mockRestore(); }
+  });
+
+  it("trocar a senha revoga outras sessões e preserva a sessão atual", async () => {
+    const { POST } = await import("@/app/api/auth/password/route");
+    await prisma.user.update({ where: { id: buyerAId }, data: { passwordHash: await hashPassword("SenhaAtual123!") } });
+    const current = await session.createSessionRecord({ userId: buyerAId, role: UserRole.BUYER });
+    const other = await session.createSessionRecord({ userId: buyerAId, role: UserRole.BUYER });
+    const signedIn = await session.resolveUserFromJwt(current.jwt);
+    const auth = vi.spyOn(session, "requireSessionUser").mockResolvedValue(signedIn!);
+    try {
+      const response = await POST(new Request("http://localhost/api/auth/password", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ currentPassword: "SenhaAtual123!", newPassword: "NovaSenha123!" }),
+      }));
+      expect(response.status).toBe(200);
+      expect(await session.resolveUserFromJwt(other.jwt)).toBeNull();
+      expect(await session.resolveUserFromJwt(current.jwt)).not.toBeNull();
+    } finally { auth.mockRestore(); }
+  });
+
   it("RLS fica ligado em todas as tabelas (bloqueia a API pública do Supabase) e o site continua lendo", async () => {
     const semRls = await prisma.$queryRaw<Array<{ relname: string }>>`
       SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

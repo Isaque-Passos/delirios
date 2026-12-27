@@ -67,10 +67,6 @@ async function main() {
     execSync("npx tsx prisma/seed-dev.ts", { env, stdio: "inherit" });
 
     const standaloneServer = path.resolve(process.cwd(), ".next/standalone/server.js");
-    const pwBin = path.resolve(
-      process.cwd(),
-      process.platform === "win32" ? "node_modules/.bin/playwright.cmd" : "node_modules/.bin/playwright"
-    );
 
     serverProc = spawn(process.execPath, [standaloneServer], {
       env,
@@ -79,10 +75,9 @@ async function main() {
 
     await waitForServer("http://127.0.0.1:3105/api/events");
 
-    const pw = spawnSync(pwBin, ["test"], {
+    const pw = spawnSync(process.execPath, ["node_modules/@playwright/test/cli.js", "test"], {
       env,
       stdio: "inherit",
-      shell: process.platform === "win32",
     });
 
     process.exitCode = pw.status ?? 1;
