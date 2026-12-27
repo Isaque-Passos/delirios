@@ -37,14 +37,16 @@ export async function getOperationalGuards() {
 
   const isHomologation =
     env.appEnv !== "production" ||
-    env.paymentMode === "homologation" ||
+    !env.mercadoPagoReady ||
     !env.receivingAccountReady ||
+    !env.salesEnabledEnv ||
     !settings.salesEnabled;
 
+  const salesOpenInProduction =
+    env.salesEnabledEnv && settings.salesEnabled && env.receivingAccountReady && env.mercadoPagoReady;
+
   const ticketCheckoutEnabled =
-    env.appEnv !== "production"
-      ? true
-      : env.salesEnabledEnv && settings.salesEnabled && env.receivingAccountReady;
+    env.appEnv !== "production" ? true : salesOpenInProduction;
 
   const deliveryConfigured =
     settings.deliveryConfigReady &&
@@ -53,9 +55,7 @@ export async function getOperationalGuards() {
 
   const productCheckoutEnabled =
     deliveryConfigured &&
-    (env.appEnv !== "production"
-      ? true
-      : env.salesEnabledEnv && settings.salesEnabled && env.receivingAccountReady);
+    (env.appEnv !== "production" ? true : salesOpenInProduction);
 
   return {
     env,

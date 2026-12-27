@@ -15,13 +15,21 @@ O sistema encapsula o gateway em `src/lib/payments/provider.ts` e suporta dois m
    - Consulta `GET /v1/payments/{id}` no provedor antes de confirmar qualquer pedido e confere moeda (`BRL`), `transaction_amount`, `external_reference` e `collector_id` (`MP_RECEIVING_ACCOUNT_ID`).
    - Executa reembolsos idempotentes via `POST /v1/payments/{id}/refunds` com `X-Idempotency-Key` e `X-Render-In-Process-Refunds: true`.
 
-### Variáveis necessárias para ativar Mercado Pago
-- `APP_ENV=production`
-- `PAYMENT_MODE=mercadopago`
-- `MP_ACCESS_TOKEN` (token da conta recebedora definida pela diretoria)
-- `MP_WEBHOOK_SECRET` (chave secreta configurada no painel Webhooks do Mercado Pago para `https://seu-dominio/api/payments/webhook/mercadopago`, tópico `payment`)
-- `MP_RECEIVING_ACCOUNT_ID` (ID numérico da conta recebedora para conferência extra)
-- `RECEIVING_ACCOUNT_READY=true` e `SALES_ENABLED=true`
+   - O Mercado Pago exige vencimento de no mínimo 30 minutos. A cobrança vence lá 31 minutos depois do fim da reserva e é cancelada (`PUT /v1/payments/{id}`) quando a reserva é liberada. O comprador vê o prazo da reserva.
+   - Com a página do pedido aberta, o site também consulta o pagamento (no máximo a cada 10 s), para confirmar mesmo se o webhook falhar.
+   - Avisos assinados que não são de pedidos do site recebem 200 e são ignorados.
+
+### Como ativar o Mercado Pago
+1. Na conta que vai receber, cadastre uma chave Pix.
+2. Em [Suas integrações](https://www.mercadopago.com.br/developers/panel/app), crie uma aplicação e ative as credenciais de produção.
+3. Em Webhooks > Configurar notificações, modo produção, cadastre `https://seu-dominio/api/payments/webhook/mercadopago` com o evento Pagamentos e salve para gerar a assinatura secreta.
+4. Na Vercel (Production), defina as variáveis e faça um novo deploy:
+   - `PAYMENT_MODE=mercadopago`
+   - `MP_ACCESS_TOKEN`: Access Token de produção (tokens `TEST-` mantêm o checkout fechado em produção)
+   - `MP_WEBHOOK_SECRET`: assinatura secreta do webhook
+   - `MP_RECEIVING_ACCOUNT_ID`: ID da conta, mostrado em Admin > Configurações > Pix pelo Mercado Pago
+5. Confira o quadro "Pix pelo Mercado Pago" no painel.
+6. Só para abrir as vendas: `RECEIVING_ACCOUNT_READY=true` e `SALES_ENABLED=true` na Vercel, novo deploy, e a opção de vendas no painel.
 
 ---
 

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { formatCentsBRL, formatDateTimeBR } from "@/lib/format";
+import { PaymentStatusCard } from "@/components/PaymentStatusCard";
 
 interface DashboardData {
   metrics: {
@@ -1595,6 +1596,8 @@ export function AdminPanelClient() {
           ))}
         </div>
       )}
+
+      {tab === "settings" && <PaymentStatusCard />}
 
       {tab === "settings" && (
         <form

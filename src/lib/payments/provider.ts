@@ -11,6 +11,14 @@ export class PixGatewayAmbiguousError extends Error {
   }
 }
 
+/** O provedor não conhece este pagamento (ex.: o ID fictício do botão "Simular" do painel). */
+export class PixPaymentNotFoundError extends Error {
+  constructor(providerPaymentId: string) {
+    super(`Pagamento ${providerPaymentId} não encontrado no Mercado Pago.`);
+    this.name = "PixPaymentNotFoundError";
+  }
+}
+
 export interface CreatePixPaymentInput {
   orderId: string;
   orderCode: string;
@@ -153,6 +161,8 @@ export interface PixPaymentGateway {
   createPixPayment(input: CreatePixPaymentInput): Promise<CreatePixPaymentResult>;
   findPaymentByExternalReference?(orderId: string): Promise<CreatePixPaymentResult | null>;
   fetchPayment(providerPaymentId: string): Promise<FetchedPixPayment>;
+  /** Cancela uma cobrança ainda não paga, para o QR Code não ser pago depois que a reserva venceu. */
+  cancelPayment?(providerPaymentId: string): Promise<void>;
   createRefund(input: CreateRefundInput): Promise<CreateRefundResult>;
   /** Consulta um reembolso já criado (usado para concluir reembolsos "em processamento"). */
   fetchRefund?(input: FetchRefundInput): Promise<CreateRefundResult>;
@@ -311,6 +321,10 @@ export class MercadoPagoPixGateway implements PixPaymentGateway {
       }
     );
 
+    if (response.status === 404) {
+      throw new PixPaymentNotFoundError(providerPaymentId);
+    }
+
     if (!response.ok) {
       const errorText = await response.text();
       throw new Error(`Erro ao consultar pagamento MP ${response.status}: ${errorText.slice(0, 200)}`);
@@ -336,6 +350,25 @@ export class MercadoPagoPixGateway implements PixPaymentGateway {
       status: mapMercadoPagoStatus(data.status),
       rawStatusDetail: data.status_detail ?? null,
     };
+  }
+
+  async cancelPayment(providerPaymentId: string): Promise<void> {
+    const response = await fetch(
+      `https://api.mercadopago.com/v1/payments/${encodeURIComponent(providerPaymentId)}`,
+      {
+        method: "PUT",
+        headers: {
+          Authorization: `Bearer ${this.accessToken}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ status: "cancelled" }),
+        signal: AbortSignal.timeout(5000),
+      }
+    );
+    if (!response.ok) {
+      const errorText = await response.text();
+      throw new Error(`Erro ao cancelar pagamento MP ${response.status}: ${errorText.slice(0, 200)}`);
+    }
   }
 
   async createRefund(input: CreateRefundInput): Promise<CreateRefundResult> {

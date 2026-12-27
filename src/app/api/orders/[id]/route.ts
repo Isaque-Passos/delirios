@@ -5,11 +5,31 @@ import {
   readOrderCapabilities,
   verifyOrderTokenMatchesHash,
 } from "@/lib/auth/session";
-import { releaseOrderReservationById } from "@/lib/payments/service";
+import { refreshPendingPixPayment, releaseOrderReservationById } from "@/lib/payments/service";
 import { generateTicketQrDataUrl } from "@/lib/tickets/service";
 import { handleRouteError, jsonError, jsonOk } from "@/lib/http/api-utils";
 
 export const dynamic = "force-dynamic";
+
+function loadOrder(id: string) {
+  return prisma.order.findUnique({
+    where: { id },
+    include: {
+      event: {
+        select: { id: true, slug: true, title: true, startsAt: true, venueName: true },
+      },
+      items: true,
+      paymentAttempts: { orderBy: { createdAt: "desc" }, take: 3 },
+      tickets: {
+        orderBy: { createdAt: "asc" },
+        include: { ticketLot: { select: { name: true } } },
+      },
+      delivery: true,
+      cancellations: { orderBy: { createdAt: "desc" } },
+      refunds: { orderBy: { createdAt: "desc" } },
+    },
+  });
+}
 
 async function canAccessOrder(order: { id: string; userId: string; buyerAccessTokenHash: string }) {
   const sessionUser = await getCurrentSessionUser();
@@ -48,24 +68,7 @@ export async function GET(
       await releaseOrderReservationById(id, ReservationStatus.EXPIRED, OrderStatus.EXPIRED);
     }
 
-    const order = await prisma.order.findUnique({
-      where: { id },
-      include: {
-        event: {
-          select: { id: true, slug: true, title: true, startsAt: true, venueName: true },
-        },
-        items: true,
-        paymentAttempts: { orderBy: { createdAt: "desc" }, take: 3 },
-        tickets: {
-          orderBy: { createdAt: "asc" },
-          include: { ticketLot: { select: { name: true } } },
-        },
-        delivery: true,
-        cancellations: { orderBy: { createdAt: "desc" } },
-        refunds: { orderBy: { createdAt: "desc" } },
-      },
-    });
-
+    let order = await loadOrder(id);
     if (!order) {
       return jsonError("Pedido não encontrado.", 404);
     }
@@ -73,6 +76,10 @@ export async function GET(
     const access = await canAccessOrder(order);
     if (!access.allowed) {
       return jsonError("Você não tem permissão para consultar este pedido.", 403);
+    }
+
+    if (order.status === OrderStatus.PENDING_PAYMENT && (await refreshPendingPixPayment(order.id))) {
+      order = (await loadOrder(id)) ?? order;
     }
 
     const ticketsWithQr = await Promise.all(
