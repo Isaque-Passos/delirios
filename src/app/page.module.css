@@ -5,19 +5,6 @@
   background: radial-gradient(ellipse at 74% 63%, #460c19 0, transparent 58%), var(--deep);
 }
 
-.heroMeta {
-  display: flex;
-  justify-content: flex-end;
-  font-size: 10px;
-  letter-spacing: 2px;
-  color: #d4bdba;
-}
-
-.metaPlus {
-  color: var(--gold);
-  padding-left: 16px;
-}
-
 .heroWord {
   font: 900 clamp(96px, 21vw, 310px)/0.86 var(--display);
   letter-spacing: -0.035em;
@@ -40,7 +27,7 @@
   grid-template-columns: 1fr 1fr;
   position: relative;
   margin-top: -10px;
-  min-height: 460px;
+  min-height: 530px;
 }
 
 .heroCopy {
@@ -117,42 +104,6 @@
   border-radius: 50%;
 }
 
-.artNote {
-  position: absolute;
-  right: 4px;
-  top: 26%;
-  z-index: 2;
-  font-size: 8px;
-  line-height: 1.7;
-  letter-spacing: 1.5px;
-  color: var(--gold);
-  writing-mode: vertical-rl;
-}
-
-.heroBottom {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  min-height: 76px;
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
-  font-size: 9px;
-  line-height: 1.6;
-  letter-spacing: 1.5px;
-}
-
-.heroBottom a {
-  display: inline-flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.heroBottom a span {
-  font-size: 20px;
-  color: var(--gold);
-}
-
 .ribbon {
   background: var(--red);
   overflow: hidden;
@@ -206,11 +157,6 @@
   margin-bottom: 18px;
 }
 
-.aboutBody {
-  color: var(--ink-muted);
-  margin-bottom: 22px;
-}
-
 .textLink {
   display: inline-flex;
   align-items: center;
@@ -220,27 +166,6 @@
   border-bottom: 1px solid rgba(66, 13, 32, 0.35);
   padding-bottom: 6px;
   color: var(--wine);
-}
-
-.values {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 32px;
-  margin-top: 48px;
-  border-top: 1px solid rgba(66, 13, 32, 0.15);
-  padding-top: 32px;
-}
-
-.values h3 {
-  font-size: 26px;
-  margin-bottom: 10px;
-  color: var(--wine);
-}
-
-.values p {
-  font-size: 13px;
-  color: var(--ink-muted);
-  margin-bottom: 0;
 }
 
 .sectionHeading {
@@ -346,11 +271,7 @@
     top: 6px;
     font-size: 14px;
   }
-  .artNote {
-    display: none;
-  }
-  .aboutGrid,
-  .values {
+  .aboutGrid {
     grid-template-columns: 1fr;
     gap: 24px;
   }

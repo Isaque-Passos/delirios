@@ -29,12 +29,6 @@ export default async function HomePage() {
   return (
     <>
       <section className={styles.hero} aria-labelledby="hero-title">
-        <div className={styles.heroMeta}>
-          <span>
-            ARAXÁ, MG <span className={styles.metaPlus}>+</span>
-          </span>
-        </div>
-
         <div className={styles.heroWord} aria-hidden="true">
           DELÍRIO<span>✳</span>
         </div>
@@ -50,7 +44,7 @@ export default async function HomePage() {
               <em>Delírio</em> sente.
             </h1>
             <p className={styles.heroLead}>
-              Do laboratório à pista. Festas, encontros e integração universitária para a Biomedicina do UNIARAXÁ.
+              Festas, encontros e integração da Biomedicina do UNIARAXÁ.
             </p>
             <div className={styles.heroActions}>
               <Link className="btn btn-gold" href="/eventos">
@@ -70,23 +64,7 @@ export default async function HomePage() {
               width={1086}
               height={1448}
             />
-            <span className={styles.artNote}>
-              BIOMEDICINA UNIARAXÁ
-              <br />
-              INTEGRAÇÃO UNIVERSITÁRIA
-            </span>
           </div>
-        </div>
-
-        <div className={styles.heroBottom}>
-          <span>
-            FESTAS ABERTAS AO PÚBLICO.
-            <br />
-            PARTICIPAÇÃO ABERTA AOS ALUNOS.
-          </span>
-          <Link href="#essencia">
-            DESCUBRA A ATLÉTICA DELÍRIO <span aria-hidden="true">↓</span>
-          </Link>
         </div>
       </section>
 
@@ -99,7 +77,6 @@ export default async function HomePage() {
 
       <section id="essencia" className={`${styles.section} surface-cream`} aria-labelledby="about-title">
         <div className="container">
-          <p className="eyebrow eyebrow-wine">A NOSSA ESSÊNCIA</p>
           <div className={styles.aboutGrid}>
             <h2 id="about-title">
               A ciência une.
@@ -107,25 +84,9 @@ export default async function HomePage() {
             </h2>
             <div>
               <p className={styles.aboutLead}>{settings.aboutSummary}</p>
-              <p className={styles.aboutBody}>{settings.commissionJoinText}</p>
               <Link className={styles.textLink} href="/sobre">
                 Conheça a Atlética Delírio <span aria-hidden="true">↗</span>
               </Link>
-            </div>
-          </div>
-
-          <div className={styles.values}>
-            <div>
-              <h3>Festas abertas.</h3>
-              <p>Encontros e eventos abertos ao público para reunir a turma de Biomedicina e convidados.</p>
-            </div>
-            <div>
-              <h3>Motivo pra juntar.</h3>
-              <p>Integração fora da sala de aula para transformar colegas de curso em comunidade.</p>
-            </div>
-            <div>
-              <h3>Orgulho de vestir.</h3>
-              <p>Vinho, dourado, preto e vermelho com a identidade oficial do nosso escudo e mascote.</p>
             </div>
           </div>
         </div>
@@ -135,7 +96,6 @@ export default async function HomePage() {
         <div className="container">
           <div className={styles.sectionHeading}>
             <div>
-              <p className="eyebrow eyebrow-gold">MARQUE PRESENÇA</p>
               <h2 id="events-title">
                 Próximas festas e <em>encontros.</em>
               </h2>
@@ -146,9 +106,7 @@ export default async function HomePage() {
           </div>
 
           {events.length === 0 ? (
-            <div className="alert">
-              Nenhum evento publicado no momento. Assim que a organização confirmar data e local, os ingressos aparecerão aqui.
-            </div>
+            <div className="alert">Nenhum evento marcado por enquanto.</div>
           ) : (
             <div className={styles.cardsGrid}>
               {events.map((ev) => {
@@ -157,20 +115,21 @@ export default async function HomePage() {
                 return (
                   <article key={ev.id} className={styles.darkCard}>
                     <div>
-                      <span className={`badge ${isDraft ? "badge-warn" : "badge-gold"}`}>
-                        {isDraft ? "Rascunho — Em breve" : ev.isSample ? "Exemplo Homologação" : "Publicado"}
-                      </span>
+                      {(isDraft || ev.isSample) && (
+                        <span className={`badge ${isDraft ? "badge-warn" : "badge-gold"}`}>
+                          {isDraft ? "Em breve" : "Exemplo Homologação"}
+                        </span>
+                      )}
                       <h3>{ev.title}</h3>
-                      <p style={{ color: "var(--muted)", fontSize: "14px" }}>{ev.description}</p>
                     </div>
                     <div>
                       <p style={{ fontSize: "13px", color: "var(--gold)", marginBottom: "12px" }}>
-                        {ev.startsAt ? formatDateTimeBR(ev.startsAt) : "Data e horário a confirmar"} ·{" "}
+                        {ev.startsAt ? formatDateTimeBR(ev.startsAt) : "Data a confirmar"} ·{" "}
                         {ev.venueName || "Local a confirmar"}
                         {minPrice !== null ? ` · A partir de ${formatCentsBRL(minPrice)}` : ""}
                       </p>
                       <Link className="btn btn-gold" href={`/eventos/${ev.slug}`}>
-                        {isDraft ? "Ver rascunho" : "Ver lotes e ingresso"} <span aria-hidden="true">↗</span>
+                        {isDraft ? "Ver detalhes" : "Ver ingressos"} <span aria-hidden="true">↗</span>
                       </Link>
                     </div>
                   </article>
@@ -185,9 +144,8 @@ export default async function HomePage() {
         <div className="container">
           <div className={styles.sectionHeading}>
             <div>
-              <p className="eyebrow eyebrow-wine">VISTA ESSA IDEIA</p>
               <h2 id="store-title" style={{ color: "var(--ink)" }}>
-                Loja e prévia da <em style={{ color: "var(--wine)", fontStyle: "italic" }}>coleção.</em>
+                Nossa <em style={{ color: "var(--wine)", fontStyle: "italic" }}>loja.</em>
               </h2>
             </div>
             <Link className="btn btn-wine" href="/loja">
@@ -203,30 +161,30 @@ export default async function HomePage() {
                 product.variants.length > 0
                   ? Math.min(...product.variants.map((v) => v.priceCents))
                   : product.basePriceCents;
+              const badge = product.isConcept
+                ? "Conceito — Sem venda"
+                : product.isSample
+                ? "Exemplo Homologação"
+                : product.status === ProductStatus.ACTIVE
+                ? null
+                : "Esgotado";
               return (
                 <article key={product.id} className={styles.lightCard}>
                   <div>
                     <img src={firstImg} alt={product.name} />
-                    <div style={{ marginTop: "14px" }}>
-                      <span className={`badge ${product.isConcept ? "badge-warn" : "badge-wine"}`}>
-                        {product.isConcept
-                          ? "Conceito — Sem venda"
-                          : product.isSample
-                          ? "Exemplo Homologação"
-                          : product.status === "ACTIVE"
-                          ? "Disponível"
-                          : "Esgotado"}
-                      </span>
-                    </div>
+                    {badge && (
+                      <div style={{ marginTop: "14px" }}>
+                        <span className={`badge ${product.isConcept ? "badge-warn" : "badge-wine"}`}>{badge}</span>
+                      </div>
+                    )}
                     <h3>{product.name}</h3>
-                    <p style={{ fontSize: "13px", color: "var(--ink-muted)" }}>{product.description}</p>
                   </div>
                   <div>
                     <p className="tabular" style={{ fontWeight: 700, color: "var(--wine)", marginBottom: "10px" }}>
                       {product.isConcept ? "Valor a definir" : formatCentsBRL(minVariantPrice)}
                     </p>
                     <Link className="btn btn-outline-dark" href={`/loja/${product.slug}`}>
-                      {product.isConcept ? "Ver proposta conceitual" : "Escolher variante"} ↗
+                      Ver detalhes ↗
                     </Link>
                   </div>
                 </article>
@@ -238,21 +196,19 @@ export default async function HomePage() {
 
       <section className={`${styles.section} ${styles.movement}`} aria-labelledby="movement-title">
         <div className="container">
-          <p className="eyebrow eyebrow-gold">O MELHOR DA FACULDADE É VIVER JUNTO</p>
           <h2 id="movement-title">
             Seu próximo capítulo pode ser um <em>delírio.</em>
           </h2>
           <div className={styles.movementBottom}>
             <p style={{ color: "#e3cfd5", maxWidth: "560px", marginBottom: 0 }}>
-              Ficou com alguma dúvida sobre ingressos, entregas em Araxá ou funcionamento da comissão?
-              Fale com a organização ou acompanhe seus pedidos.
+              Ficou com alguma dúvida? Fale com a gente.
             </p>
             <div style={{ display: "flex", gap: "12px", flexWrap: "wrap" }}>
               <Link className="btn btn-gold" href="/sobre">
-                Sobre e comissão ↗
+                Sobre a atlética ↗
               </Link>
               <Link className="btn btn-outline" href="/suporte">
-                Contato e suporte ↗
+                Falar com o suporte ↗
               </Link>
             </div>
           </div>
