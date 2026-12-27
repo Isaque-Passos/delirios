@@ -5,6 +5,7 @@ import { getCurrentSessionUser } from "@/lib/auth/session";
 import { getOperationalGuards } from "@/lib/settings/settings";
 import { SiteHeader } from "@/components/SiteHeader";
 import { SiteFooter } from "@/components/SiteFooter";
+import { CookieConsent } from "@/components/CookieConsent";
 
 const barlowCondensed = Barlow_Condensed({
   subsets: ["latin"],
@@ -74,6 +75,7 @@ export default async function RootLayout({
         <SiteHeader user={user} />
         <main id="conteudo">{children}</main>
         <SiteFooter instagramHandle={guards?.settings.instagramHandle ?? "@atleticadelirio_"} />
+        <CookieConsent />
       </body>
     </html>
   );

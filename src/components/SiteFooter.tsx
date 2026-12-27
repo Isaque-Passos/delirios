@@ -1,5 +1,6 @@
 import Link from "next/link";
 import styles from "./SiteFooter.module.css";
+import { CookiePreferencesLink } from "./CookieConsent";
 
 interface SiteFooterProps {
   instagramHandle: string;
@@ -20,7 +21,9 @@ export function SiteFooter({ instagramHandle }: SiteFooterProps) {
           <Link href="/eventos">Eventos</Link>
           <Link href="/loja">Loja</Link>
           <Link href="/suporte">Contato e suporte</Link>
-          <Link href="/politicas">Entregas, cancelamento e privacidade</Link>
+          <Link href="/politicas">Entregas e cancelamento</Link>
+          <Link href="/privacidade">Política de privacidade (LGPD)</Link>
+          <CookiePreferencesLink />
           <Link href="/minha-conta">Área do comprador</Link>
         </nav>
 
