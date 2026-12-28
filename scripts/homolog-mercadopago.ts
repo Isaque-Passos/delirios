@@ -3,7 +3,8 @@
  * 1. API: cria, repete, consulta, busca, cancela, aprova e reembolsa orders.
  * 2. Site: com DATABASE_URL, repete aprovação, reembolso e expiração pelas regras do site, conferindo
  *    ingresso e estoque. Grava no banco, então só pode ser o de homologação.
- * O webhook fica de fora, porque depende do endereço público e da assinatura cadastrada no painel.
+ * 3. Webhook: na Vercel, envia ao deploy que está no ar avisos assinados por este script. Prova que o
+ *    endereço público, a assinatura e o tratamento funcionam; a entrega pelo Mercado Pago depende do painel.
  * Uso: npx tsx --env-file=.env.homologacao scripts/homolog-mercadopago.ts
  */
 import crypto from "node:crypto";
@@ -12,7 +13,7 @@ import { createCancellationRequest, decideCancellationAndRefund, syncProcessingR
 import { prisma } from "@/lib/db/prisma";
 import { getEnv } from "@/lib/env";
 import { createTicketOrder } from "@/lib/orders/service";
-import { resolvePixPaymentGateway } from "@/lib/payments/provider";
+import { buildMercadoPagoSignatureHeader, resolvePixPaymentGateway } from "@/lib/payments/provider";
 import { refreshPendingPixPayment, releaseExpiredReservations } from "@/lib/payments/service";
 
 const POLL_INTERVAL_MS = 3000;
@@ -124,7 +125,7 @@ async function testApi() {
   check(refunded.status === "APPROVED", "reembolso total");
 }
 
-async function testSite() {
+async function createTestEvent() {
   const suffix = crypto.randomUUID().slice(0, 8);
   const event = await prisma.event.create({
     data: {
@@ -141,17 +142,23 @@ async function testSite() {
     },
     include: { ticketLots: true },
   });
-  const lotId = event.ticketLots[0].id;
-  const admin = await prisma.user.create({
-    data: { name: "Homologação automática", email: `homolog-${suffix}@delirio.invalid`, role: UserRole.ADMIN, active: false },
+  return { event, lotId: event.ticketLots[0].id };
+}
+
+const buyTicket = (eventId: string, ticketLotId: string, buyerName: string) =>
+  createTicketOrder({
+    buyerName,
+    buyerEmail: "test_payer@example.com",
+    eventId,
+    items: [{ ticketLotId, quantity: 1 }],
   });
-  const buy = (buyerName: string) =>
-    createTicketOrder({
-      buyerName,
-      buyerEmail: "test_payer@example.com",
-      eventId: event.id,
-      items: [{ ticketLotId: lotId, quantity: 1 }],
-    });
+
+async function testSite() {
+  const { event, lotId } = await createTestEvent();
+  const admin = await prisma.user.create({
+    data: { name: "Homologação automática", email: `${event.slug}@delirio.invalid`, role: UserRole.ADMIN, active: false },
+  });
+  const buy = (buyerName: string) => buyTicket(event.id, lotId, buyerName);
   const readOrder = (id: string) =>
     prisma.order.findUniqueOrThrow({ where: { id }, include: { tickets: true, emailLogs: true } });
   const readLot = () => prisma.ticketLot.findUniqueOrThrow({ where: { id: lotId } });
@@ -207,14 +214,90 @@ async function testSite() {
   }
 }
 
+/** Avisos que não vieram deste script, ou seja, enviados pelo Mercado Pago. */
+async function reportReceivedWebhooks() {
+  const events = await prisma.webhookEvent.groupBy({
+    by: ["status", "signatureValid"],
+    where: { NOT: { requestId: { startsWith: "homolog-" } } },
+    _count: true,
+  });
+  console.log(
+    events.length
+      ? `avisos recebidos do Mercado Pago: ${events.map((e) => `${e._count} ${e.status} (assinatura ${e.signatureValid ? "válida" : "inválida"})`).join(", ")}`
+      : "aviso: nenhum aviso enviado pelo Mercado Pago chegou até agora"
+  );
+}
+
+async function testWebhook() {
+  const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  const secret = process.env.MP_WEBHOOK_SECRET;
+  console.log(`webhook: segredo de acesso ${bypass ? "existe" : "NÃO existe"}, assinatura ${secret ? "existe" : "NÃO existe"}`);
+  if (!secret) return;
+
+  const send = async (orderId: string, eventId: string, signingSecret: string) => {
+    const requestId = `homolog-${crypto.randomUUID()}`;
+    const query = new URLSearchParams({ "data.id": orderId, type: "order" });
+    if (bypass) query.set("x-vercel-protection-bypass", bypass);
+    const response = await fetch(`${getEnv().appBaseUrl}/api/payments/webhook/mercadopago?${query}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "Content-Type": "application/json",
+        "x-request-id": requestId,
+        "x-signature": buildMercadoPagoSignatureHeader({
+          dataId: orderId,
+          requestId,
+          ts: String(Date.now()),
+          secret: signingSecret,
+        }),
+      },
+      body: JSON.stringify({ id: eventId, type: "order", action: "order.processed", data: { id: orderId } }),
+      signal: AbortSignal.timeout(20_000),
+    });
+    const fromSite = (response.headers.get("content-type") ?? "").includes("application/json");
+    return { status: response.status, fromSite };
+  };
+
+  const { event, lotId } = await createTestEvent();
+  try {
+    const { order, paymentAttempt } = await buyTicket(event.id, lotId, "APRO Teste");
+    const providerOrderId = paymentAttempt.providerOrderId!;
+    await waitFor(
+      () => resolvePixPaymentGateway().fetchPayment(paymentAttempt),
+      (p) => p.status === PaymentAttemptStatus.APPROVED
+    );
+
+    const forged = await send(providerOrderId, `${order.id}-falso`, "assinatura-errada");
+    check(forged.fromSite, `webhook: endereço público responde pelo site, não pelo login da Vercel (HTTP ${forged.status})`);
+    check(forged.status === 401, "webhook: assinatura errada é recusada");
+
+    const eventId = `${order.id}-aviso`;
+    const accepted = await send(providerOrderId, eventId, secret);
+    check(accepted.status === 200, `webhook: aviso assinado é aceito (HTTP ${accepted.status})`);
+    const readTickets = () => prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { tickets: true } });
+    const paid = await readTickets();
+    check(paid.status === OrderStatus.PAID && paid.tickets.length === 1, "webhook: pedido pago com um ingresso");
+
+    const repeated = await send(providerOrderId, eventId, secret);
+    check(repeated.status === 200 && (await readTickets()).tickets.length === 1, "webhook: aviso repetido não duplica");
+  } finally {
+    await prisma.event.update({ where: { id: event.id }, data: { status: EventStatus.DRAFT, salesOpen: false } });
+  }
+}
+
 async function main() {
   const env = getEnv();
   if (env.isProduction || env.paymentMode !== "mercadopago" || env.mpCredentials !== "test") {
     throw new Error("Exige APP_ENV=homologation, PAYMENT_MODE=mercadopago e MP_CREDENTIALS=test.");
   }
   await testApi();
-  if (process.env.DATABASE_URL) await testSite();
-  console.log("\nHomologação concluída. Falta testar o webhook pelo site de homologação.");
+  if (process.env.DATABASE_URL) {
+    await testSite();
+    await reportReceivedWebhooks();
+    // Só na Vercel existe um endereço público usando este mesmo banco
+    if (process.env.VERCEL) await testWebhook();
+  }
+  console.log("\nHomologação concluída.");
 }
 
 main()
