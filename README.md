@@ -12,7 +12,7 @@ Plataforma web completa da **Atlética Delírio** (curso de Biomedicina do UNIAR
 - **PostgreSQL 17 + Prisma ORM** (migrations, transações com `SELECT ... FOR UPDATE`, constraints `CHECK` no banco)
 - **Validação:** Zod
 - **Autenticação:** Cookie `HttpOnly` assinado (`jose` HS256) + sessão revogável em PostgreSQL + hash de senha `bcryptjs` + link temporário de acesso por e-mail (expiração 15 min, uso único)
-- **Pagamentos Pix:** Gateway encapsulado para **Mercado Pago Pix** (com `X-Idempotency-Key`, validação `x-signature` HMAC-SHA256 e reembolso idempotente) + **Adaptador exclusivo de Homologação**
+- **Pagamentos Pix:** Gateway encapsulado para a **API de Orders do Mercado Pago** (com `X-Idempotency-Key`, validação `x-signature` HMAC-SHA256 e reembolso idempotente) + **simulador interno**, que não testa a API do Mercado Pago ([como homologar](docs/pagamentos-e-notificacoes.md#homologação-isolada-com-o-mercado-pago))
 - **QR Code & Câmera:** `qrcode` (geração sem dados pessoais) + `html5-qrcode` (leitura pela câmera na portaria com alternativa manual)
 - **E-mail transacional:** Encapsulado (`outbox` / `smtp` via Nodemailer / `resend`) com registro persistido em `EmailLog`
 - **Testes:** Vitest (integração e concorrência contra PostgreSQL real) + Playwright (E2E desktop e mobile)

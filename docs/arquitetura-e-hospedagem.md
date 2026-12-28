@@ -53,7 +53,7 @@ src/
     auth/                   # Sessões em banco (cookie HttpOnly + JWS), bcryptjs, magic link expirável e definição de senha apenas autenticada
     db/                     # PrismaClient e travas SELECT ... FOR UPDATE
     orders/                 # Checkout separado (ingressos sem frete vs loja Araxá/MG) com reserva em banco
-    payments/               # PixPaymentGateway (Mercado Pago oficial + HomologationMockPixGateway), idempotência em timeout e exigência estrita de APPROVED
+    payments/               # PixPaymentGateway (API de Orders do Mercado Pago + HomologationMockPixGateway, um simulador interno), idempotência em timeout e exigência estrita de APPROVED
     tickets/                # QR Code opaco (sem PII) e check-in atômico no servidor
     catalog/                # Produtos, variantes, estoque integrado e ajustes manuais auditados
     deliveries/             # Validação Araxá/MG, taxa/prazo configuráveis e status de entrega

@@ -22,7 +22,7 @@ Os valores abaixo refletem referências públicas pesquisadas em dezembro/2026 e
 
 ## 2. Pendências Obrigatórias Antes de Abrir Vendas Reais
 
-1. **Conta recebedora e definição CPF/CNPJ:** definir titular responsável, aprovar conta no Mercado Pago (ou provedor escolhido) e configurar `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET` e `MP_RECEIVING_ACCOUNT_ID`.
+1. **Conta recebedora e definição CPF/CNPJ:** definir titular responsável, aprovar conta no Mercado Pago (ou provedor escolhido) e configurar `MP_CREDENTIALS`, `MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET` e `MP_RECEIVING_ACCOUNT_ID`.
 2. **Domínio `delirio.com.br`:** verificar disponibilidade, registrar e apontar DNS com HTTPS ativo.
 3. **Hospedagem de produção:** escolher e contratar servidor compatível com Node.js + PostgreSQL (a hospedagem atual no Sites é estática e não suporta o backend).
 4. **Dados definitivos da Calourada de Biomedicina:** confirmar data, horário, local, capacidade, lotes e regras (atualmente mantida em rascunho).
