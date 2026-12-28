@@ -1,11 +1,19 @@
 /**
- * Homologação contra a API real do Mercado Pago, com credenciais de TESTE. Não usa banco nem site.
+ * Homologação contra a API real do Mercado Pago, com credenciais de TESTE.
+ * 1. API: cria, repete, consulta, busca, cancela, aprova e reembolsa orders.
+ * 2. Site: com DATABASE_URL, repete aprovação, reembolso e expiração pelas regras do site, conferindo
+ *    ingresso e estoque. Grava no banco, então só pode ser o de homologação.
+ * O webhook fica de fora, porque depende do endereço público e da assinatura cadastrada no painel.
  * Uso: npx tsx --env-file=.env.homologacao scripts/homolog-mercadopago.ts
  */
 import crypto from "node:crypto";
-import { PaymentAttemptStatus } from "@prisma/client";
+import { EventStatus, OrderStatus, PaymentAttemptStatus, RefundStatus, UserRole } from "@prisma/client";
+import { createCancellationRequest, decideCancellationAndRefund, syncProcessingRefunds } from "@/lib/cancellations/service";
+import { prisma } from "@/lib/db/prisma";
 import { getEnv } from "@/lib/env";
+import { createTicketOrder } from "@/lib/orders/service";
 import { resolvePixPaymentGateway } from "@/lib/payments/provider";
+import { refreshPendingPixPayment, releaseExpiredReservations } from "@/lib/payments/service";
 
 const POLL_INTERVAL_MS = 3000;
 const POLL_TIMEOUT_MS = 60_000;
@@ -25,11 +33,7 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): 
   return value;
 }
 
-async function main() {
-  const env = getEnv();
-  if (env.isProduction || env.paymentMode !== "mercadopago" || env.mpCredentials !== "test") {
-    throw new Error("Exige APP_ENV=homologation, PAYMENT_MODE=mercadopago e MP_CREDENTIALS=test.");
-  }
+async function testApi() {
   const gateway = resolvePixPaymentGateway();
   const run = `homolog-${crypto.randomUUID()}`;
 
@@ -91,11 +95,104 @@ async function main() {
     (r) => r.status !== "PROCESSING"
   );
   check(refunded.status === "APPROVED", "reembolso total");
-
-  console.log("\nAPI de Orders homologada. Falta testar o webhook pelo site de homologação.");
 }
 
-main().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+async function testSite() {
+  const suffix = crypto.randomUUID().slice(0, 8);
+  const event = await prisma.event.create({
+    data: {
+      slug: `homolog-${suffix}`,
+      title: `Homologação automática ${suffix}`,
+      description: "Criado por scripts/homolog-mercadopago.ts",
+      startsAt: new Date(Date.now() + 7 * 86_400_000),
+      venueName: "Teste",
+      venueAddress: "Teste",
+      totalCapacity: 10,
+      status: EventStatus.PUBLISHED,
+      salesOpen: true,
+      ticketLots: { create: { name: "Teste", priceCents: 1000, quantityTotal: 10, maxPerOrder: 5, active: true } },
+    },
+    include: { ticketLots: true },
+  });
+  const lotId = event.ticketLots[0].id;
+  const admin = await prisma.user.create({
+    data: { name: "Homologação automática", email: `homolog-${suffix}@delirio.invalid`, role: UserRole.ADMIN, active: false },
+  });
+  const buy = (buyerName: string) =>
+    createTicketOrder({
+      buyerName,
+      buyerEmail: "test_payer@example.com",
+      eventId: event.id,
+      items: [{ ticketLotId: lotId, quantity: 1 }],
+    });
+  const readOrder = (id: string) =>
+    prisma.order.findUniqueOrThrow({ where: { id }, include: { tickets: true, emailLogs: true } });
+  const readLot = () => prisma.ticketLot.findUniqueOrThrow({ where: { id: lotId } });
+
+  try {
+    const { order } = await buy("APRO Teste");
+    const paid = await waitFor(
+      async () => {
+        await refreshPendingPixPayment(order.id);
+        return readOrder(order.id);
+      },
+      (o) => o.status === OrderStatus.PAID
+    );
+    check(paid.status === OrderStatus.PAID, "site: pedido pago após consultar o Mercado Pago");
+    check(paid.tickets.length === 1 && paid.emailLogs.length === 1, "site: um ingresso e um e-mail registrado");
+    check((await readLot()).quantitySold === 1, "site: uma vaga vendida");
+
+    const request = await createCancellationRequest({
+      orderId: order.id,
+      userId: order.userId,
+      reason: "Teste de homologação",
+    });
+    const { refund } = await decideCancellationAndRefund({
+      cancellationRequestId: request.id,
+      adminUserId: admin.id,
+      adminRole: UserRole.ADMIN,
+      decision: "APPROVE_WITH_REFUND",
+      adminDecisionNote: "Teste de homologação",
+    });
+    const refundDone = await waitFor(
+      async () => {
+        await syncProcessingRefunds({ orderId: order.id });
+        return prisma.refund.findUniqueOrThrow({ where: { id: refund!.id } });
+      },
+      (r) => r.status !== RefundStatus.PROCESSING
+    );
+    check(refundDone.status === RefundStatus.APPROVED, "site: reembolso confirmado");
+    check((await readOrder(order.id)).status === OrderStatus.REFUNDED, "site: pedido reembolsado");
+    check((await readLot()).quantitySold === 0, "site: vaga devolvida");
+
+    const { order: unpaid, paymentAttempt } = await buy("Comprador Teste");
+    await prisma.order.update({ where: { id: unpaid.id }, data: { reservationExpiresAt: new Date(Date.now() - 1000) } });
+    await releaseExpiredReservations();
+    check((await readOrder(unpaid.id)).status === OrderStatus.EXPIRED, "site: reserva vencida expira o pedido");
+    check((await readLot()).quantityReserved === 0, "site: reserva liberada");
+    const canceled = await waitFor(
+      () => resolvePixPaymentGateway().fetchPayment(paymentAttempt),
+      (p) => p.status === PaymentAttemptStatus.CANCELLED
+    );
+    check(canceled.status === PaymentAttemptStatus.CANCELLED, "site: order cancelada no Mercado Pago");
+  } finally {
+    await prisma.event.update({ where: { id: event.id }, data: { status: EventStatus.DRAFT, salesOpen: false } });
+  }
+}
+
+async function main() {
+  const env = getEnv();
+  if (env.isProduction || env.paymentMode !== "mercadopago" || env.mpCredentials !== "test") {
+    throw new Error("Exige APP_ENV=homologation, PAYMENT_MODE=mercadopago e MP_CREDENTIALS=test.");
+  }
+  await testApi();
+  if (process.env.DATABASE_URL) await testSite();
+  console.log("\nHomologação concluída. Falta testar o webhook pelo site de homologação.");
+}
+
+main()
+  .catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exitCode = 1;
+  })
+  .finally(() => prisma.$disconnect());
