@@ -465,6 +465,10 @@ model PaymentAttempt {
   order              Order                @relation(fields: [orderId], references: [id], onDelete: Cascade)
   provider           PaymentProvider
   idempotencyKey     String               @unique
+  /// Order do Mercado Pago (ORD...). Não é o pedido do site, que é `orderId`.
+  /// NULL no simulador e em cobranças antigas da API de Payments.
+  providerOrderId    String?
+  /// Transação de pagamento dentro da order (PAY...).
   providerPaymentId  String?
   receivingAccountId String?
   currency           String               @default("BRL")
@@ -482,6 +486,7 @@ model PaymentAttempt {
 
   refunds            Refund[]
 
+  @@unique([provider, providerOrderId])
   @@unique([provider, providerPaymentId])
   @@index([orderId, createdAt])
 }

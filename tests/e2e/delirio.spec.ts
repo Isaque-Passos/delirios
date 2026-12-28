@@ -151,6 +151,28 @@ test.describe("Atlética Delírio — Fluxos completos no navegador", () => {
     await expect(page.locator("body")).toContainText("Aguardando pagamento Pix");
   });
 
+  test("Pix recusado permite gerar outra cobrança e Pix expirado encerra o pedido sem emitir ingresso", async ({ page }) => {
+    await page.goto("/eventos/integracao-delirio-homologacao");
+    await page.fill("#ticket-buyer-name", "Pix Recusado E2E");
+    await page.fill("#ticket-buyer-email", `recusado-${Date.now()}-${Math.random().toString(36).slice(2, 7)}@delirio.local`);
+    await page.click('button[type="submit"]');
+    await page.waitForURL(/\/pedidos\//);
+
+    // Recusado: o QR Code morto some, a reserva continua e dá para gerar outro
+    await expect(page.locator("#pix-copy-paste")).toBeVisible();
+    await page.click('button:has-text("Simular Pix recusado")');
+    await expect(page.locator("body")).toContainText("O pagamento não foi aceito", { timeout: 15_000 });
+    await expect(page.locator("#pix-copy-paste")).toHaveCount(0);
+    await page.click('button:has-text("Gerar Pix")');
+    await expect(page.locator("#pix-copy-paste")).toBeVisible({ timeout: 15_000 });
+
+    // Expirado: pedido encerrado, sem ingresso
+    await page.click('button:has-text("Simular Pix expirado")');
+    await expect(page.locator("body")).toContainText("Reserva expirada", { timeout: 15_000 });
+    await expect(page.locator("#pix-copy-paste")).toHaveCount(0);
+    await expect(page.locator("body")).not.toContainText("Seus ingressos");
+  });
+
   test("Regressão Segurança: conta sem senha de checkout prévio não pode receber senha via cadastro público sem comprovar e-mail", async ({ page }, testInfo) => {
     const guestEmail = `guest-${testInfo.project.name}-${Date.now()}@delirio.local`;
 

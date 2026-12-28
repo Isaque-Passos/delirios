@@ -23,9 +23,7 @@ type PrepResult =
   | { error: string; status: 404 | 409 }
   | { reused: { id: string; status: RefundStatus } }
   | {
-      refund: { id: string; amountCents: number; idempotencyKey: string };
-      providerPaymentId: string;
-      orderId: string;
+      refund: { id: string };
     };
 
 export async function POST(
@@ -125,11 +123,7 @@ export async function POST(
         tx
       );
 
-      return {
-        refund,
-        providerPaymentId: targetAttempt.providerPaymentId,
-        orderId: order.id,
-      };
+      return { refund };
     });
 
     if ("error" in prep) {
@@ -141,9 +135,6 @@ export async function POST(
 
     const updated = await sendRefundToProviderAndApply({
       refundId: prep.refund.id,
-      providerPaymentId: prep.providerPaymentId,
-      amountCents: prep.refund.amountCents,
-      idempotencyKey: prep.refund.idempotencyKey,
       actorUserId: admin.id,
       actorRole: admin.role,
     });
