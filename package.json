@@ -16,6 +16,7 @@
     "db:seed": "tsx prisma/seed.ts",
     "db:seed:dev": "tsx prisma/seed-dev.ts",
     "db:setup-sql": "tsx scripts/generate-setup-sql.ts",
+    "homolog:mercadopago": "tsx scripts/homolog-mercadopago.ts",
     "test": "tsx scripts/run-integration-tests.ts",
     "test:e2e": "tsx scripts/run-e2e-tests.ts"
   },

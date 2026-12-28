@@ -5,6 +5,7 @@ import {
   OrderType,
   PaymentAttemptStatus,
   PaymentProvider,
+  Prisma,
   ReservationStatus,
   TicketStatus,
   WebhookStatus,
@@ -28,10 +29,13 @@ import { syncProcessingRefunds } from "@/lib/cancellations/service";
 import {
   PixGatewayAmbiguousError,
   PixPaymentNotFoundError,
+  PixPaymentRejectedError,
+  isAmbiguousGatewayFailure,
   resolvePixPaymentGateway,
   verifyMercadoPagoSignature,
   type CreatePixPaymentResult,
   type FetchedPixPayment,
+  type PixPaymentRef,
 } from "@/lib/payments/provider";
 
 export class PaymentDomainError extends Error {
@@ -43,14 +47,6 @@ export class PaymentDomainError extends Error {
 }
 
 const IN_FLIGHT_RETRY_COOLDOWN_MS = 15_000;
-
-/**
- * O Mercado Pago só aceita vencimento entre 30 minutos e 30 dias após a criação da cobrança, e a
- * reserva costuma durar menos (15 min). A cobrança vence no provedor depois da reserva, com 1 min
- * de folga, e é cancelada assim que a reserva é liberada. O valor parte do fim da reserva para que
- * uma nova tentativa com a mesma chave idempotente envie exatamente o mesmo corpo.
- */
-const PROVIDER_EXPIRY_AFTER_RESERVATION_MS = 31 * 60_000;
 
 /** Intervalo mínimo entre consultas ao provedor feitas pela página do pedido. */
 const PROVIDER_POLL_INTERVAL_MS = 10_000;
@@ -65,30 +61,21 @@ async function runAfterResponse(task: () => Promise<void>): Promise<void> {
 }
 
 /** Cancela no provedor as cobranças de uma reserva liberada. Falhas não desfazem a liberação. */
-async function cancelPixAtProvider(providerPaymentIds: string[]): Promise<void> {
-  if (providerPaymentIds.length === 0) return;
+async function cancelPixAtProvider(refs: PixPaymentRef[]): Promise<void> {
+  if (refs.length === 0) return;
   await runAfterResponse(async () => {
     try {
       const gateway = resolvePixPaymentGateway();
-      for (const id of providerPaymentIds) {
+      for (const ref of refs) {
         // Se já foi paga, o cancelamento é recusado e o webhook cuida da reconciliação
-        await gateway.cancelPayment?.(id).catch((err) => {
-          console.warn("[PIX CANCEL]", id, err instanceof Error ? err.message : err);
+        await gateway.cancelPayment?.(ref).catch((err) => {
+          console.warn("[PIX CANCEL]", ref.providerOrderId, err instanceof Error ? err.message : err);
         });
       }
     } catch (err) {
       console.warn("[PIX CANCEL]", err instanceof Error ? err.message : err);
     }
   });
-}
-
-function isAmbiguousGatewayFailure(err: unknown): boolean {
-  if (err instanceof PixGatewayAmbiguousError) return true;
-  if (!(err instanceof Error)) return false;
-  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
-  return /timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|50[0-4]/i.test(
-    err.message
-  );
 }
 
 /**
@@ -155,7 +142,7 @@ export async function releaseOrderReservationById(
   orderTargetStatus: OrderStatus,
   now = new Date()
 ): Promise<boolean> {
-  let providerPaymentIdsToCancel: string[] = [];
+  let refsToCancel: PixPaymentRef[] = [];
   const released = await prisma.$transaction(async (tx) => {
     await lockOrderRow(tx, orderId);
     const order = await tx.order.findUnique({
@@ -164,7 +151,7 @@ export async function releaseOrderReservationById(
         reservations: { where: { status: ReservationStatus.ACTIVE } },
         paymentAttempts: {
           where: { status: PaymentAttemptStatus.PENDING, provider: PaymentProvider.MERCADO_PAGO },
-          select: { providerPaymentId: true },
+          select: { providerOrderId: true, providerPaymentId: true },
         },
       },
     });
@@ -201,13 +188,11 @@ export async function releaseOrderReservationById(
       },
     });
 
-    providerPaymentIdsToCancel = order.paymentAttempts
-      .map((attempt) => attempt.providerPaymentId)
-      .filter((id): id is string => Boolean(id));
+    refsToCancel = order.paymentAttempts.filter((attempt) => attempt.providerOrderId);
     return true;
   });
 
-  await cancelPixAtProvider(providerPaymentIdsToCancel);
+  await cancelPixAtProvider(refsToCancel);
   return released;
 }
 
@@ -388,7 +373,9 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
   try {
     let gatewayResult: CreatePixPaymentResult | null = null;
 
-    if (prep.isRecoveryRetry && gateway.findPaymentByExternalReference) {
+    if (prep.attempt.providerOrderId && gateway.resumePixPayment) {
+      gatewayResult = await gateway.resumePixPayment(prep.attempt.providerOrderId);
+    } else if (prep.isRecoveryRetry && gateway.findPaymentByExternalReference) {
       gatewayResult = await gateway.findPaymentByExternalReference(prep.order.id);
     }
 
@@ -404,9 +391,10 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
         description: `Atlética Delírio - Pedido ${prep.order.code}`,
         payerName: prep.order.buyerNameSnapshot,
         payerEmail: prep.order.buyerEmailSnapshot,
-        expiresAt: new Date(reservationEndsAt.getTime() + PROVIDER_EXPIRY_AFTER_RESERVATION_MS),
+        expiresAt: reservationEndsAt,
+        // Conta desde a criação do pedido, não de agora, para a repetição enviar o mesmo corpo
+        validForMinutes: (reservationEndsAt.getTime() - prep.order.createdAt.getTime()) / 60_000,
         idempotencyKey: prep.attempt.idempotencyKey,
-        notificationUrl: `${env.appBaseUrl}/api/payments/webhook/mercadopago?source_news=webhooks`,
       });
     }
 
@@ -417,20 +405,17 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
         ? reservationExpiresAt
         : gatewayResult.expiresAt;
 
-    const updated = await prisma.paymentAttempt.update({
-      where: { id: prep.attempt.id },
-      data: {
-        provider: gatewayResult.provider,
-        providerPaymentId: gatewayResult.providerPaymentId,
-        receivingAccountId: gatewayResult.receivingAccountId,
-        status: gatewayResult.status,
-        rawStatusDetail: gatewayResult.rawStatusDetail,
-        pixQrCode: gatewayResult.pixQrCode,
-        pixQrCodeBase64: gatewayResult.pixQrCodeBase64,
-        pixTicketUrl: gatewayResult.pixTicketUrl,
-        expiresAt: attemptExpiresAt,
-        lastCheckedAt: new Date(),
-      },
+    const { updated, reservationLost } = await saveCreatedPix(prep.order.id, prep.attempt.id, {
+      provider: gatewayResult.provider,
+      providerOrderId: gatewayResult.providerOrderId ?? null,
+      providerPaymentId: gatewayResult.providerPaymentId,
+      receivingAccountId: gatewayResult.receivingAccountId,
+      rawStatusDetail: gatewayResult.rawStatusDetail,
+      pixQrCode: gatewayResult.pixQrCode,
+      pixQrCodeBase64: gatewayResult.pixQrCodeBase64,
+      pixTicketUrl: gatewayResult.pixTicketUrl,
+      expiresAt: attemptExpiresAt,
+      lastCheckedAt: new Date(),
     });
 
     await recordAuditLog({
@@ -448,16 +433,39 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
       },
     });
 
+    if (gatewayResult.status === PaymentAttemptStatus.APPROVED) {
+      // Já veio paga: confirma o pedido agora, com as mesmas conferências do webhook. Se algo falhar,
+      // a cobrança segue pendente e o webhook ou a página do pedido tentam de novo.
+      try {
+        await applyVerifiedPaymentUpdate(await gateway.fetchPayment(updated));
+      } catch (err) {
+        console.error("[PIX CREATE CONFIRM]", prep.order.code, err instanceof Error ? err.message : err);
+      }
+      return await prisma.paymentAttempt.findUniqueOrThrow({ where: { id: updated.id } });
+    }
+
+    if (reservationLost) {
+      await cancelPixAtProvider([updated]);
+      throw new PaymentDomainError("O prazo da reserva deste pedido expirou.", 409);
+    }
+
     return updated;
   } catch (err) {
+    if (err instanceof PaymentDomainError) throw err;
+    const rejected = err instanceof PixPaymentRejectedError;
+    const createdOrderId =
+      err instanceof PixPaymentRejectedError || err instanceof PixGatewayAmbiguousError ? err.providerOrderId : null;
     const ambiguous = isAmbiguousGatewayFailure(err);
     const detail = err instanceof Error ? err.message : "Falha na API de pagamento";
     const prefix = ambiguous ? "AMBIGUOUS_TIMEOUT: " : "PROVIDER_ERROR: ";
 
-    await prisma.paymentAttempt.update({
-      where: { id: prep.attempt.id },
+    // Um webhook pode ter confirmado ou encerrado esta cobrança enquanto a chamada falhava
+    await prisma.paymentAttempt.updateMany({
+      where: { id: prep.attempt.id, status: PaymentAttemptStatus.PENDING },
       data: {
-        status: PaymentAttemptStatus.ERROR,
+        // Recusada de vez, a próxima tentativa abre outra cobrança; com ERROR ela retoma esta
+        status: rejected ? PaymentAttemptStatus.REJECTED : PaymentAttemptStatus.ERROR,
+        ...(createdOrderId ? { providerOrderId: createdOrderId } : {}),
         rawStatusDetail: (prefix + detail).slice(0, 250),
         lastCheckedAt: new Date(),
       },
@@ -480,6 +488,47 @@ export async function createOrReusePixPaymentForOrder(orderId: string, requestin
   }
 }
 
+/**
+ * Salva a cobrança recém-criada com o pedido bloqueado. Entre a chamada ao provedor e este ponto, o
+ * webhook pode ter aprovado o pagamento ou a reserva pode ter vencido, e nada disso pode ser desfeito.
+ */
+async function saveCreatedPix(
+  orderId: string,
+  attemptId: string,
+  data: Prisma.PaymentAttemptUncheckedUpdateInput
+) {
+  return prisma.$transaction(async (tx) => {
+    await lockOrderRow(tx, orderId);
+    const order = await tx.order.findUniqueOrThrow({ where: { id: orderId }, select: { status: true } });
+    const current = await tx.paymentAttempt.findUniqueOrThrow({ where: { id: attemptId }, select: { status: true } });
+    const updated = await tx.paymentAttempt.update({ where: { id: attemptId }, data });
+    return {
+      updated,
+      reservationLost:
+        order.status !== OrderStatus.PENDING_PAYMENT && current.status !== PaymentAttemptStatus.APPROVED,
+    };
+  });
+}
+
+/** Identifica o aviso para reconhecer repetições, mesmo quando ele vem sem `id` próprio. */
+function webhookEventKey(payload: Record<string, unknown>, data: Record<string, unknown>, requestId: string | null) {
+  if (payload.id) return String(payload.id);
+  if (data.version) return `v${data.version}`;
+  return requestId ?? "unknown";
+}
+
+/** O aviso pode trazer dados do comprador; guarda só o que ajuda a investigar um problema. */
+function webhookSummary(payload: Record<string, unknown>, data: Record<string, unknown>): Prisma.InputJsonObject {
+  const pick = (source: Record<string, unknown>, keys: string[]) =>
+    Object.fromEntries(
+      keys.filter((key) => ["string", "number", "boolean"].includes(typeof source[key])).map((key) => [key, source[key]])
+    );
+  return {
+    ...pick(payload, ["id", "type", "action", "live_mode", "date_created"]),
+    data: pick(data, ["id", "status", "status_detail", "version", "external_reference"]),
+  } as Prisma.InputJsonObject;
+}
+
 export async function processMercadoPagoWebhook(params: {
   xSignature: string | null;
   xRequestId: string | null;
@@ -489,7 +538,7 @@ export async function processMercadoPagoWebhook(params: {
   const env = getEnv();
   const dataObj = (params.payload.data ?? {}) as Record<string, unknown>;
   const resourceId = String(params.queryDataId ?? dataObj.id ?? params.payload.id ?? "").trim();
-  const externalEventId = String(params.payload.id ?? params.xRequestId ?? resourceId ?? "unknown");
+  const externalEventId = webhookEventKey(params.payload, dataObj, params.xRequestId);
   const action = String(params.payload.action ?? params.payload.type ?? "payment.updated");
 
   const secret =
@@ -535,16 +584,10 @@ export async function processMercadoPagoWebhook(params: {
       : PaymentProvider.HOMOLOGATION_MOCK;
 
   // Deduplicação idempotente de notificações repetidas
-  const existing = await prisma.webhookEvent.findUnique({
-    where: {
-      provider_externalEventId_action_resourceId: {
-        provider,
-        externalEventId,
-        action,
-        resourceId,
-      },
-    },
-  });
+  const eventKey = {
+    provider_externalEventId_action_resourceId: { provider, externalEventId, action, resourceId },
+  };
+  const existing = await prisma.webhookEvent.findUnique({ where: eventKey });
 
   if (existing && existing.status === WebhookStatus.PROCESSED) {
     return {
@@ -553,20 +596,21 @@ export async function processMercadoPagoWebhook(params: {
     };
   }
 
-  const webhookRow =
-    existing ??
-    (await prisma.webhookEvent.create({
-      data: {
-        provider,
-        externalEventId,
-        action,
-        resourceId,
-        requestId: params.xRequestId,
-        signatureValid: true,
-        payloadJson: params.payload as object,
-        status: WebhookStatus.RECEIVED,
-      },
-    }));
+  // upsert: duas entregas simultâneas do mesmo aviso não podem falhar na chave única
+  const webhookRow = await prisma.webhookEvent.upsert({
+    where: eventKey,
+    create: {
+      provider,
+      externalEventId,
+      action,
+      resourceId,
+      requestId: params.xRequestId,
+      signatureValid: true,
+      payloadJson: webhookSummary(params.payload, dataObj),
+      status: WebhookStatus.RECEIVED,
+    },
+    update: {},
+  });
 
   const ignore = async (reason: string) => {
     await prisma.webhookEvent.update({
@@ -581,14 +625,21 @@ export async function processMercadoPagoWebhook(params: {
     };
   };
 
+  // Mercado Pago avisa por order; o simulador interno usa o formato de pagamento.
+  const usesOrders = provider === PaymentProvider.MERCADO_PAGO;
+  const expectedTopic = usesOrders ? "order" : "payment";
   const topic = params.payload.type;
-  if (typeof topic === "string" && topic !== "payment") {
+  if (typeof topic === "string" && topic !== expectedTopic) {
     return ignore(`Tópico ${topic.slice(0, 60)} não é usado pelo site`);
   }
 
   try {
     const gateway = resolvePixPaymentGateway();
-    const fetched = await gateway.fetchPayment(resourceId);
+    const fetched = await gateway.fetchPayment(
+      usesOrders
+        ? { providerOrderId: resourceId, providerPaymentId: null }
+        : { providerPaymentId: resourceId }
+    );
     if (!(await isPaymentFromThisSite(fetched))) {
       // A mesma conta pode receber por fora do site. Responder com erro faria o aviso se repetir por dias.
       return await ignore("Pagamento não pertence a um pedido do site");
@@ -625,12 +676,20 @@ export async function processMercadoPagoWebhook(params: {
   }
 }
 
-async function isPaymentFromThisSite(fetched: FetchedPixPayment): Promise<boolean> {
-  const attempt = await prisma.paymentAttempt.findFirst({
-    where: { provider: fetched.provider, providerPaymentId: fetched.providerPaymentId },
-    select: { id: true },
+/** Com order, só ela identifica a cobrança: o ID da transação não é comparado com registros antigos. */
+function findAttemptByProviderIds(fetched: FetchedPixPayment) {
+  return prisma.paymentAttempt.findFirst({
+    where: {
+      provider: fetched.provider,
+      ...(fetched.providerOrderId
+        ? { providerOrderId: fetched.providerOrderId }
+        : { providerPaymentId: fetched.providerPaymentId }),
+    },
   });
-  if (attempt) return true;
+}
+
+async function isPaymentFromThisSite(fetched: FetchedPixPayment): Promise<boolean> {
+  if (await findAttemptByProviderIds(fetched)) return true;
   if (!fetched.externalReference) return false;
   const order = await prisma.order.findUnique({
     where: { id: fetched.externalReference },
@@ -649,12 +708,12 @@ export async function refreshPendingPixPayment(orderId: string): Promise<boolean
       orderId,
       provider: PaymentProvider.MERCADO_PAGO,
       status: PaymentAttemptStatus.PENDING,
-      providerPaymentId: { not: null },
+      providerOrderId: { not: null },
     },
     orderBy: { createdAt: "desc" },
-    select: { id: true, providerPaymentId: true },
+    select: { id: true, providerOrderId: true, providerPaymentId: true },
   });
-  if (!attempt?.providerPaymentId) return false;
+  if (!attempt) return false;
 
   // Reserva a vez desta consulta: abas e requisições simultâneas não multiplicam chamadas ao provedor
   const now = new Date();
@@ -671,7 +730,7 @@ export async function refreshPendingPixPayment(orderId: string): Promise<boolean
   if (claimed.count === 0) return false;
 
   try {
-    const fetched = await resolvePixPaymentGateway().fetchPayment(attempt.providerPaymentId);
+    const fetched = await resolvePixPaymentGateway().fetchPayment(attempt);
     if (fetched.status === PaymentAttemptStatus.PENDING) return false;
     await applyVerifiedPaymentUpdate(fetched);
     return true;
@@ -691,19 +750,15 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
   const env = getEnv();
   const now = new Date();
 
-  let attemptLookup = await prisma.paymentAttempt.findFirst({
-    where: {
-      provider: fetched.provider,
-      providerPaymentId: fetched.providerPaymentId,
-    },
-  });
+  let attemptLookup = await findAttemptByProviderIds(fetched);
 
-  // Fallback seguro caso o provedor tenha criado a cobrança e dado timeout antes de salvarmos providerPaymentId
+  // Fallback seguro caso o provedor tenha criado a cobrança e dado timeout antes de salvarmos os IDs dela
   if (!attemptLookup && fetched.externalReference) {
     attemptLookup = await prisma.paymentAttempt.findFirst({
       where: {
         orderId: fetched.externalReference,
         provider: fetched.provider,
+        providerOrderId: null,
         providerPaymentId: null,
       },
       orderBy: { createdAt: "desc" },
@@ -712,7 +767,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
 
   if (!attemptLookup) {
     throw new PaymentDomainError(
-      `Tentativa de pagamento não localizada para ID ${fetched.providerPaymentId}.`,
+      `Tentativa de pagamento não localizada para ID ${fetched.providerOrderId ?? fetched.providerPaymentId}.`,
       404
     );
   }
@@ -752,12 +807,27 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
     throw new PaymentDomainError("Conta recebedora divergente.", 422);
   }
 
-  if (fetched.amountCents !== attemptLookup.amountCents) {
+  if (
+    env.mpReceivingAccountId &&
+    !fetched.receivingAccountId &&
+    fetched.provider === PaymentProvider.MERCADO_PAGO &&
+    fetched.status === PaymentAttemptStatus.APPROVED
+  ) {
+    // Falha passageira ao descobrir a conta: responde com erro para o provedor avisar de novo
+    throw new PaymentDomainError("Não foi possível conferir a conta recebedora agora.", 503);
+  }
+
+  const divergentAmount = [
+    fetched.amountCents,
+    fetched.transactionAmountCents,
+    fetched.status === PaymentAttemptStatus.APPROVED ? fetched.paidAmountCents : null,
+  ].find((cents) => cents !== null && cents !== undefined && cents !== attemptLookup.amountCents);
+  if (divergentAmount !== undefined) {
     await recordAuditLog({
       action: "PAYMENT_AMOUNT_MISMATCH",
       entityType: "Order",
       entityId: attemptLookup.orderId,
-      summary: `Valor pago (${fetched.amountCents}) diverge do pedido (${attemptLookup.amountCents})`,
+      summary: `Valor no provedor (${divergentAmount}) diverge do pedido (${attemptLookup.amountCents})`,
     });
     throw new PaymentDomainError("Valor do pagamento diverge do total do pedido.", 422);
   }
@@ -805,13 +875,22 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
     if (keepApproved) {
       refundSyncOrderId = order.id;
     }
+    // Consulta feita antes e aplicada depois: "pendente" não reabre uma cobrança já encerrada
+    const closedStatuses: PaymentAttemptStatus[] = [
+      PaymentAttemptStatus.EXPIRED,
+      PaymentAttemptStatus.CANCELLED,
+      PaymentAttemptStatus.REJECTED,
+    ];
+    const keepClosed =
+      fetched.status === PaymentAttemptStatus.PENDING && closedStatuses.includes(currentAttempt.status);
 
     await tx.paymentAttempt.update({
       where: { id: attemptLookup.id },
       data: {
-        providerPaymentId: fetched.providerPaymentId,
+        providerOrderId: fetched.providerOrderId ?? currentAttempt.providerOrderId,
+        providerPaymentId: fetched.providerPaymentId || currentAttempt.providerPaymentId,
         receivingAccountId: fetched.receivingAccountId ?? attemptLookup.receivingAccountId,
-        status: keepApproved ? PaymentAttemptStatus.APPROVED : fetched.status,
+        status: keepApproved || keepClosed ? currentAttempt.status : fetched.status,
         rawStatusDetail: fetched.rawStatusDetail,
         lastCheckedAt: now,
         approvedAt:
@@ -834,6 +913,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
             summary: `Cobrança Pix duplicada aprovada para o pedido já pago ${order.code}; estornar no painel`,
             metadata: {
               paymentAttemptId: currentAttempt.id,
+              providerOrderId: fetched.providerOrderId,
               providerPaymentId: fetched.providerPaymentId,
               amountCents: fetched.amountCents,
             },
@@ -887,7 +967,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
           entityType: "Order",
           entityId: order.id,
           summary: `Status ERROR recebido para pedido ${order.code}; reserva ativa preservada sem liberar o pedido`,
-          metadata: { providerPaymentId: fetched.providerPaymentId, detail: fetched.rawStatusDetail },
+          metadata: { providerOrderId: fetched.providerOrderId, providerPaymentId: fetched.providerPaymentId, detail: fetched.rawStatusDetail },
         },
         tx
       );
@@ -922,7 +1002,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
           entityType: "Order",
           entityId: order.id,
           summary: `Pagamento aprovado após expiração/liberação da reserva do pedido ${order.code}`,
-          metadata: { providerPaymentId: fetched.providerPaymentId },
+          metadata: { providerOrderId: fetched.providerOrderId, providerPaymentId: fetched.providerPaymentId },
         },
         tx
       );
@@ -1042,6 +1122,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
         summary: `Pedido ${order.code} confirmado como pago (${order.orderType})`,
         metadata: {
           provider: fetched.provider,
+          providerOrderId: fetched.providerOrderId,
           providerPaymentId: fetched.providerPaymentId,
           totalCents: order.totalCents,
         },

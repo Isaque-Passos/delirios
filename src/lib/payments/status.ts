@@ -30,13 +30,13 @@ async function fetchMercadoPagoAccount(accessToken: string) {
         account: null,
         error:
           response.status === 401 || response.status === 403
-            ? "O Mercado Pago recusou o token. Copie de novo o Access Token de produção."
+            ? "O Mercado Pago recusou o token. Copie de novo o Access Token."
             : `O Mercado Pago respondeu com erro ${response.status}. Tente de novo em instantes.`,
       };
     }
-    const data = (await response.json()) as { id?: number | string; nickname?: string };
+    const data = (await response.json()) as { id?: number | string; nickname?: string; tags?: string[] };
     return {
-      account: data.id ? { id: String(data.id), name: data.nickname ?? null } : null,
+      account: data.id ? { id: String(data.id), name: data.nickname ?? null, isTestUser: data.tags?.includes("test_user") ?? false } : null,
       error: data.id ? null : "O Mercado Pago não informou a conta deste token.",
     };
   } catch {
@@ -50,7 +50,7 @@ export async function getPaymentSetupStatus(): Promise<PaymentSetupStatus> {
   const [settings, lastValid, lastRejected, lookup] = await Promise.all([
     getSiteSettings(),
     prisma.webhookEvent.findFirst({
-      where: { provider: PaymentProvider.MERCADO_PAGO, signatureValid: true },
+      where: { provider: PaymentProvider.MERCADO_PAGO, signatureValid: true, action: { startsWith: "order" } },
       orderBy: { createdAt: "desc" },
       select: { createdAt: true },
     }),
@@ -63,7 +63,8 @@ export async function getPaymentSetupStatus(): Promise<PaymentSetupStatus> {
   ]);
 
   const account = lookup?.account ?? null;
-  const testToken = env.isProduction && env.mpUsesTestToken;
+  const expected = env.isProduction ? "production" : "test";
+  const testAccountInProduction = env.isProduction && Boolean(account?.isTestUser);
 
   return {
     webhookUrl: `${env.appBaseUrl}/api/payments/webhook/mercadopago`,
@@ -74,10 +75,15 @@ export async function getPaymentSetupStatus(): Promise<PaymentSetupStatus> {
     checks: [
       {
         label: "Access Token aceito pelo Mercado Pago",
-        ok: Boolean(account) && !testToken,
-        hint: testToken
-          ? "O token é de teste. Use o de produção em MP_ACCESS_TOKEN."
-          : (lookup?.error ?? "Defina MP_ACCESS_TOKEN na Vercel."),
+        ok: Boolean(account),
+        hint: lookup?.error ?? "Defina MP_ACCESS_TOKEN na Vercel.",
+      },
+      {
+        label: env.isProduction ? "Credenciais de produção" : "Credenciais de teste",
+        ok: env.mpCredentialsMatchEnv && !testAccountInProduction,
+        hint: testAccountInProduction
+          ? "O token é de uma conta de teste. Use o de produção em MP_ACCESS_TOKEN."
+          : `Use as credenciais de ${env.isProduction ? "produção" : "teste"} e defina MP_CREDENTIALS como ${expected}.`,
       },
       {
         label: "Conta recebedora conferida",
@@ -96,7 +102,7 @@ export async function getPaymentSetupStatus(): Promise<PaymentSetupStatus> {
         ok: Boolean(lastValid),
         hint: lastRejected
           ? "Chegou um aviso com assinatura inválida. Confira MP_WEBHOOK_SECRET."
-          : "Use o botão Simular em Webhooks, no Mercado Pago.",
+          : "Em Webhooks, no Mercado Pago, marque o evento Order (Mercado Pago) e use o botão Simular.",
       },
       {
         label: "Pix real ligado",

@@ -143,7 +143,7 @@ export function OrderTrackingClient({
     }
   }
 
-  async function simulateWebhook(outcome: "APPROVED" | "EXPIRED") {
+  async function simulateWebhook(outcome: "APPROVED" | "EXPIRED" | "REJECTED") {
     setSimulating(true);
     try {
       const res = await fetch("/api/payments/homologation/simulate", {
@@ -179,6 +179,9 @@ export function OrderTrackingClient({
 
   const isPending = order.status === "PENDING_PAYMENT";
   const pix = order.latestPayment;
+  // Cobrança recusada ou cancelada ainda tem QR Code salvo, mas ele não pode mais ser pago
+  const payablePix = pix?.pixQrCode && (pix.status === "PENDING" || pix.status === "APPROVED") ? pix : null;
+  const pixRefused = pix?.status === "REJECTED" || pix?.status === "CANCELLED";
 
   return (
     <div style={{ display: "grid", gap: "24px" }}>
@@ -210,11 +213,12 @@ export function OrderTrackingClient({
         </div>
       </div>
 
-      {isPending && !pix?.pixQrCode && (
+      {isPending && !payablePix && (
         <div className="alert" style={{ display: "grid", gap: "12px" }}>
           <span>
-            Seus itens estão reservados, mas a cobrança Pix ainda não foi gerada. Toque no botão para gerar
-            o Pix antes que a reserva expire.
+            {pixRefused
+              ? "O pagamento não foi aceito. Seus itens continuam reservados: gere um novo Pix antes que a reserva expire."
+              : "Seus itens estão reservados, mas a cobrança Pix ainda não foi gerada. Toque no botão para gerar o Pix antes que a reserva expire."}
           </span>
           {pixError && <span role="alert">{pixError}</span>}
           <button
@@ -228,7 +232,7 @@ export function OrderTrackingClient({
         </div>
       )}
 
-      {isPending && pix?.pixQrCode && (
+      {isPending && payablePix && (
         <div
           style={{
             background: "#171214",
@@ -241,9 +245,9 @@ export function OrderTrackingClient({
           }}
         >
           <div style={{ textAlign: "center" }}>
-            {pix.pixQrCodeBase64 && (
+            {payablePix.pixQrCodeBase64 && (
               <img
-                src={`data:image/png;base64,${pix.pixQrCodeBase64}`}
+                src={`data:image/png;base64,${payablePix.pixQrCodeBase64}`}
                 alt="QR Code Pix para pagamento do pedido"
                 style={{ width: "240px", height: "240px", margin: "0 auto", background: "var(--cream)", padding: "8px" }}
               />
@@ -253,7 +257,7 @@ export function OrderTrackingClient({
           <div style={{ display: "grid", gap: "14px" }}>
             <div>
               <span className="badge badge-warn">
-                {pix.provider === "HOMOLOGATION_MOCK" ? "PIX DE HOMOLOGAÇÃO (TESTE)" : "PIX MERCADO PAGO"}
+                {payablePix.provider === "HOMOLOGATION_MOCK" ? "PIX DE HOMOLOGAÇÃO (TESTE)" : "PIX MERCADO PAGO"}
               </span>
               <h2 style={{ fontSize: "32px", marginTop: "10px", marginBottom: "6px" }}>
                 Pague com Pix para confirmar
@@ -273,7 +277,7 @@ export function OrderTrackingClient({
                 id="pix-copy-paste"
                 readOnly
                 rows={3}
-                value={pix.pixQrCode}
+                value={payablePix.pixQrCode!}
                 style={{ fontSize: "12px", fontFamily: "monospace" }}
               />
             </div>
@@ -282,7 +286,7 @@ export function OrderTrackingClient({
               <button
                 type="button"
                 className="btn btn-gold"
-                onClick={() => handleCopyPix(pix.pixQrCode!)}
+                onClick={() => handleCopyPix(payablePix.pixQrCode!)}
               >
                 {copied ? "Código copiado ✓" : "Copiar código Pix"}
               </button>
@@ -291,7 +295,7 @@ export function OrderTrackingClient({
               </button>
             </div>
 
-            {showHomologSimulator && pix.provider === "HOMOLOGATION_MOCK" && (
+            {showHomologSimulator && payablePix.provider === "HOMOLOGATION_MOCK" && (
               <div style={{ borderTop: "1px dashed rgba(219, 183, 103, 0.4)", paddingTop: "14px" }}>
                 <p style={{ fontSize: "12px", color: "var(--gold)", marginBottom: "8px" }}>
                   Controles exclusivos de homologação (dispara webhook assinado no backend):
@@ -312,6 +316,14 @@ export function OrderTrackingClient({
                     onClick={() => simulateWebhook("EXPIRED")}
                   >
                     Simular Pix expirado
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-outline"
+                    disabled={simulating}
+                    onClick={() => simulateWebhook("REJECTED")}
+                  >
+                    Simular Pix recusado
                   </button>
                 </div>
               </div>

@@ -36,7 +36,7 @@ async function main() {
       stdio: "inherit",
     });
 
-    const res = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run"], {
+    const res = spawnSync(process.execPath, ["node_modules/vitest/vitest.mjs", "run", ...process.argv.slice(2)], {
       env: testEnv,
       stdio: "inherit",
     });

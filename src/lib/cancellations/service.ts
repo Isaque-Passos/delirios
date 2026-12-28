@@ -11,7 +11,7 @@ import {
 } from "@prisma/client";
 import { lockOrderRow, lockProductVariantRows, lockTicketLotRows, prisma, type DbTx } from "@/lib/db/prisma";
 import { recordAuditLog } from "@/lib/audit/audit";
-import { resolvePixPaymentGateway, type CreateRefundResult } from "@/lib/payments/provider";
+import { isAmbiguousGatewayFailure, resolvePixPaymentGateway, type CreateRefundResult } from "@/lib/payments/provider";
 
 export class CancellationDomainError extends Error {
   status: number;
@@ -231,7 +231,6 @@ export async function decideCancellationAndRefund(params: {
         kind: "SEND" as const,
         cancellation: updatedReq,
         refund: pendingRefund,
-        providerPaymentId: attempt.providerPaymentId,
       };
     }
 
@@ -258,7 +257,6 @@ export async function decideCancellationAndRefund(params: {
       kind: "SEND" as const,
       cancellation: updatedReq,
       refund,
-      providerPaymentId: approvedPayment.providerPaymentId,
     };
   });
 
@@ -272,9 +270,6 @@ export async function decideCancellationAndRefund(params: {
 
   const finalized = await sendRefundToProviderAndApply({
     refundId: prep.refund.id,
-    providerPaymentId: prep.providerPaymentId,
-    amountCents: prep.refund.amountCents,
-    idempotencyKey: prep.refund.idempotencyKey,
     actorUserId: params.adminUserId,
     actorRole: params.adminRole,
   });
@@ -318,34 +313,39 @@ function toRefundStatus(status: CreateRefundResult["status"]): RefundStatus {
 
 /**
  * Envia o reembolso ao provedor e aplica o resultado localmente.
- * - Falha na chamada ao provedor: marca o reembolso como FAILED (pode ser tentado de novo).
+ * - Recusa do provedor: marca o reembolso como FAILED (pode ser tentado de novo, com outra chave).
+ * - Timeout ou falha temporária: continua PENDING e a nova tentativa repete a mesma chave.
  * - Falha ao gravar os efeitos locais DEPOIS que o provedor aceitou: o reembolso NÃO é marcado
  *   como FAILED (o dinheiro já pode ter sido devolvido); fica PROCESSING com o ID do provedor para
  *   que `syncProcessingRefunds` conclua os efeitos (ingressos, pedido, solicitação).
  */
 export async function sendRefundToProviderAndApply(params: {
   refundId: string;
-  providerPaymentId: string;
-  amountCents: number;
-  idempotencyKey: string;
   actorUserId: string;
   actorRole: UserRole;
 }) {
   const gateway = resolvePixPaymentGateway();
+  const refund = await prisma.refund.findUniqueOrThrow({
+    where: { id: params.refundId },
+    include: { paymentAttempt: true },
+  });
 
   let providerResult: CreateRefundResult;
   try {
     providerResult = await gateway.createRefund({
-      providerPaymentId: params.providerPaymentId,
-      amountCents: params.amountCents,
-      idempotencyKey: params.idempotencyKey,
+      providerOrderId: refund.paymentAttempt.providerOrderId,
+      providerPaymentId: refund.paymentAttempt.providerPaymentId,
+      amountCents: refund.amountCents,
+      partial: refund.amountCents < refund.paymentAttempt.amountCents,
+      idempotencyKey: refund.idempotencyKey,
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erro ao processar reembolso";
     const failedRefund = await prisma.refund.update({
       where: { id: params.refundId },
       data: {
-        status: RefundStatus.FAILED,
+        // Sem resposta, o dinheiro pode já ter sido devolvido: continua PENDING para repetir com a mesma chave
+        status: isAmbiguousGatewayFailure(err) ? RefundStatus.PENDING : RefundStatus.FAILED,
         errorMessage: message.slice(0, 400),
       },
     });
@@ -518,7 +518,7 @@ export async function syncProcessingRefunds(params: {
       providerRefundId: { not: null },
       ...(params.orderId ? { orderId: params.orderId } : {}),
     },
-    include: { paymentAttempt: { select: { providerPaymentId: true } } },
+    include: { paymentAttempt: { select: { providerOrderId: true, providerPaymentId: true } } },
     orderBy: { createdAt: "asc" },
     take: 50,
   });
@@ -531,7 +531,7 @@ export async function syncProcessingRefunds(params: {
     summary.checked += 1;
     try {
       const result = await gateway.fetchRefund({
-        providerPaymentId: refund.paymentAttempt.providerPaymentId,
+        ...refund.paymentAttempt,
         providerRefundId: refund.providerRefundId,
       });
       const status = toRefundStatus(result.status);

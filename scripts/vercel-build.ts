@@ -33,4 +33,14 @@ if (process.env.DATABASE_URL) {
   );
 }
 
+// Só no Preview de homologação: testa a API de Orders com o token de teste, que não sai da Vercel.
+// O script se recusa a rodar fora de homologação. O resultado fica no log do build.
+if (process.env.MP_HOMOLOG_ON_BUILD === "true") {
+  try {
+    run("npx tsx scripts/homolog-mercadopago.ts");
+  } catch {
+    console.error("\n[vercel-build] HOMOLOGAÇÃO DO MERCADO PAGO FALHOU. Veja o erro acima; o build continua.");
+  }
+}
+
 run("npx next build");
