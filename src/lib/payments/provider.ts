@@ -14,6 +14,16 @@ export class PixGatewayAmbiguousError extends Error {
   }
 }
 
+/** Falha em que não dá para saber se o provedor executou a operação. */
+export function isAmbiguousGatewayFailure(err: unknown): boolean {
+  if (err instanceof PixGatewayAmbiguousError) return true;
+  if (!(err instanceof Error)) return false;
+  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
+  return /timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|50[0-4]/i.test(
+    err.message
+  );
+}
+
 /** O provedor recusou a cobrança de vez: a próxima tentativa precisa de uma cobrança nova. */
 export class PixPaymentRejectedError extends Error {
   readonly providerOrderId: string | null;
@@ -258,8 +268,10 @@ interface MpResponse {
   status: number;
   ok: boolean;
   data: Record<string, unknown>;
-  /** Resumo do erro para log e painel. */
+  /** Resumo do erro para log e painel: só os códigos, porque a mensagem pode citar dados do comprador. */
   error: string;
+  /** O provedor pode ou não ter executado; repetir com a mesma chave é seguro. */
+  isTemporary: boolean;
   hasErrorCode: (...codes: string[]) => boolean;
 }
 
@@ -297,14 +309,19 @@ export class MercadoPagoOrdersGateway implements PixPaymentGateway {
     try {
       data = JSON.parse(text) as Record<string, unknown>;
     } catch {
-      // Corpo vazio ou que não é JSON: o texto cru segue em `error`
+      // Corpo vazio ou que não é JSON
     }
+    const errors = Array.isArray(data.errors) ? (data.errors as Array<{ code?: unknown }>) : [];
+    const errorCodes = [...errors.map((e) => e?.code), data.error, data.code].filter(
+      (code): code is string => typeof code === "string"
+    );
     return {
       status: response.status,
       ok: response.ok,
       data,
-      error: `Mercado Pago erro ${response.status}: ${text.slice(0, 200)}`,
-      hasErrorCode: (...codes) => codes.some((code) => text.includes(`"${code}"`)),
+      error: `Mercado Pago erro ${response.status}: ${errorCodes.join(", ").slice(0, 200) || "sem código"}`,
+      isTemporary: response.status >= 500 || [423, 425, 429].includes(response.status),
+      hasErrorCode: (...codes) => codes.some((code) => errorCodes.includes(code)),
     };
   }
 
@@ -420,9 +437,7 @@ export class MercadoPagoOrdersGateway implements PixPaymentGateway {
       throw new PixGatewayAmbiguousError(`Timeout ou falha de rede ao criar Pix no Mercado Pago: ${msg}`);
     }
 
-    if (response.status >= 500 || [423, 425, 429].includes(response.status)) {
-      throw new PixGatewayAmbiguousError(response.error);
-    }
+    if (response.isTemporary) throw new PixGatewayAmbiguousError(response.error);
     if (
       response.status === 402 ||
       response.hasErrorCode("idempotency_key_already_used", "idempotency_validation_failed")
@@ -514,6 +529,8 @@ export class MercadoPagoOrdersGateway implements PixPaymentGateway {
       const refund = order.transactions?.refunds?.at(-1);
       return toRefundResult(order, refund, refund?.id ?? input.idempotencyKey);
     }
+
+    if (response.isTemporary) throw new PixGatewayAmbiguousError(response.error);
 
     // A devolução total já foi pedida antes e a resposta se perdeu: vale a que existe na order
     if (response.status === 409 && !input.partial) {

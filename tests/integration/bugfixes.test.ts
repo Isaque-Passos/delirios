@@ -283,7 +283,7 @@ describe("Correções de bugs — regressões (PostgreSQL real)", () => {
       async createRefund(input) {
         calls += 1;
         keys.push(input.idempotencyKey);
-        if (calls === 1) throw new Error("Mercado Pago reembolso erro 500: indisponível");
+        if (calls === 1) throw new Error("Mercado Pago erro 400: recusado");
         return { providerRefundId: "REF-OK", status: "APPROVED", rawResponse: {} };
       },
     });

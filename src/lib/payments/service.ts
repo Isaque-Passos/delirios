@@ -30,6 +30,7 @@ import {
   PixGatewayAmbiguousError,
   PixPaymentNotFoundError,
   PixPaymentRejectedError,
+  isAmbiguousGatewayFailure,
   resolvePixPaymentGateway,
   verifyMercadoPagoSignature,
   type CreatePixPaymentResult,
@@ -75,15 +76,6 @@ async function cancelPixAtProvider(refs: PixPaymentRef[]): Promise<void> {
       console.warn("[PIX CANCEL]", err instanceof Error ? err.message : err);
     }
   });
-}
-
-function isAmbiguousGatewayFailure(err: unknown): boolean {
-  if (err instanceof PixGatewayAmbiguousError) return true;
-  if (!(err instanceof Error)) return false;
-  if (err.name === "TimeoutError" || err.name === "AbortError") return true;
-  return /timeout|timed out|ECONNRESET|ETIMEDOUT|EAI_AGAIN|fetch failed|50[0-4]/i.test(
-    err.message
-  );
 }
 
 /**
@@ -525,6 +517,18 @@ function webhookEventKey(payload: Record<string, unknown>, data: Record<string, 
   return requestId ?? "unknown";
 }
 
+/** O aviso pode trazer dados do comprador; guarda só o que ajuda a investigar um problema. */
+function webhookSummary(payload: Record<string, unknown>, data: Record<string, unknown>): Prisma.InputJsonObject {
+  const pick = (source: Record<string, unknown>, keys: string[]) =>
+    Object.fromEntries(
+      keys.filter((key) => ["string", "number", "boolean"].includes(typeof source[key])).map((key) => [key, source[key]])
+    );
+  return {
+    ...pick(payload, ["id", "type", "action", "live_mode", "date_created"]),
+    data: pick(data, ["id", "status", "status_detail", "version", "external_reference"]),
+  } as Prisma.InputJsonObject;
+}
+
 export async function processMercadoPagoWebhook(params: {
   xSignature: string | null;
   xRequestId: string | null;
@@ -602,7 +606,7 @@ export async function processMercadoPagoWebhook(params: {
       resourceId,
       requestId: params.xRequestId,
       signatureValid: true,
-      payloadJson: params.payload as object,
+      payloadJson: webhookSummary(params.payload, dataObj),
       status: WebhookStatus.RECEIVED,
     },
     update: {},
@@ -871,6 +875,14 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
     if (keepApproved) {
       refundSyncOrderId = order.id;
     }
+    // Consulta feita antes e aplicada depois: "pendente" não reabre uma cobrança já encerrada
+    const closedStatuses: PaymentAttemptStatus[] = [
+      PaymentAttemptStatus.EXPIRED,
+      PaymentAttemptStatus.CANCELLED,
+      PaymentAttemptStatus.REJECTED,
+    ];
+    const keepClosed =
+      fetched.status === PaymentAttemptStatus.PENDING && closedStatuses.includes(currentAttempt.status);
 
     await tx.paymentAttempt.update({
       where: { id: attemptLookup.id },
@@ -878,7 +890,7 @@ export async function applyVerifiedPaymentUpdate(fetched: FetchedPixPayment) {
         providerOrderId: fetched.providerOrderId ?? currentAttempt.providerOrderId,
         providerPaymentId: fetched.providerPaymentId || currentAttempt.providerPaymentId,
         receivingAccountId: fetched.receivingAccountId ?? attemptLookup.receivingAccountId,
-        status: keepApproved ? PaymentAttemptStatus.APPROVED : fetched.status,
+        status: keepApproved || keepClosed ? currentAttempt.status : fetched.status,
         rawStatusDetail: fetched.rawStatusDetail,
         lastCheckedAt: now,
         approvedAt:

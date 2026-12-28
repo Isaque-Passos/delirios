@@ -13,6 +13,7 @@ import {
 import { prisma } from "@/lib/db/prisma";
 import { createTicketOrder } from "@/lib/orders/service";
 import {
+  applyVerifiedPaymentUpdate,
   createOrReusePixPaymentForOrder,
   processMercadoPagoWebhook,
   refreshPendingPixPayment,
@@ -104,7 +105,7 @@ describe("Pix pela API de Orders do Mercado Pago (API simulada, PostgreSQL real)
     if (url.pathname === "/v1/orders" && method === "POST") {
       if (createMode === "http500") {
         createMode = "ok";
-        return fail(500, "internal_error");
+        return json({ errors: [{ code: "internal_error", message: "payer comprador@x.com" }] }, 500);
       }
       const repeated = byKey.get(key!);
       if (repeated) {
@@ -354,6 +355,9 @@ describe("Pix pela API de Orders do Mercado Pago (API simulada, PostgreSQL real)
     it("após erro 500, repete o mesmo corpo com a mesma chave e não mostra detalhe técnico", async () => {
       createMode = "http500";
       const { error, orderId } = await buyTicketWithFailedPix();
+      const detail = (await attemptsOf(orderId))[0].rawStatusDetail;
+      expect(detail).toContain("internal_error");
+      expect(detail).not.toContain("comprador@");
       expect(error.message).not.toMatch(/Mercado Pago|500/);
       await createOrReusePixPaymentForOrder(orderId);
       expect(creations()).toHaveLength(2);
@@ -441,6 +445,49 @@ describe("Pix pela API de Orders do Mercado Pago (API simulada, PostgreSQL real)
       expect((await siteOrder(order.id)).status).toBe(OrderStatus.PAID);
       expect(await prisma.ticket.count({ where: { orderId: order.id } })).toBe(1);
       expect(await lot(lotId)).toMatchObject({ quantityReserved: 0, quantitySold: 1 });
+      expect(await prisma.emailLog.count({ where: { orderId: order.id, template: "order_confirmed" } })).toBe(1);
+    });
+
+    it("consulta atrasada, ainda pendente, não desfaz pagamento nem reabre cobrança encerrada", async () => {
+      const paid = await buyTicket();
+      const stalePaid = await resolvePixPaymentGateway().fetchPayment(paid.paymentAttempt);
+      pay(paid.mpOrder);
+      await webhook(paid.mpOrder.id);
+      await applyVerifiedPaymentUpdate(stalePaid);
+      expect((await siteOrder(paid.order.id)).status).toBe(OrderStatus.PAID);
+      expect((await attemptsOf(paid.order.id))[0].status).toBe(PaymentAttemptStatus.APPROVED);
+
+      const expired = await buyTicket();
+      const staleExpired = await resolvePixPaymentGateway().fetchPayment(expired.paymentAttempt);
+      setStatus(expired.mpOrder, "expired", "expired");
+      await webhook(expired.mpOrder.id);
+      await applyVerifiedPaymentUpdate(staleExpired);
+      expect((await siteOrder(expired.order.id)).status).toBe(OrderStatus.EXPIRED);
+      expect((await attemptsOf(expired.order.id))[0].status).toBe(PaymentAttemptStatus.EXPIRED);
+    });
+
+    it("guarda do aviso só o necessário, sem dados pessoais do comprador", async () => {
+      const { mpOrder } = await buyTicket();
+      const requestId = "req-pii";
+      const result = await processMercadoPagoWebhook({
+        xSignature: buildMercadoPagoSignatureHeader({
+          dataId: mpOrder.id,
+          requestId,
+          ts: "1",
+          secret: process.env.MP_WEBHOOK_SECRET!,
+        }),
+        xRequestId: requestId,
+        queryDataId: mpOrder.id,
+        payload: {
+          id: `evt-pii-${Math.random()}`,
+          type: "order",
+          action: "order.updated",
+          data: { id: mpOrder.id, status: "action_required", payer: { email: "segredo@pessoa.com" } },
+        },
+      });
+      const saved = await prisma.webhookEvent.findUniqueOrThrow({ where: { id: result.webhookEventId } });
+      expect(saved.payloadJson).toMatchObject({ type: "order", data: { id: mpOrder.id, status: "action_required" } });
+      expect(JSON.stringify(saved.payloadJson)).not.toContain("segredo@pessoa.com");
     });
 
     it("aviso sem id próprio é reconhecido como repetido pela versão da order", async () => {
@@ -645,7 +692,7 @@ describe("Pix pela API de Orders do Mercado Pago (API simulada, PostgreSQL real)
       expect((await prisma.refund.findUniqueOrThrow({ where: { id: refund!.id } })).status).toBe(RefundStatus.FAILED);
     });
 
-    it("se a resposta do reembolso se perder, tentar de novo reconhece o que já foi devolvido", async () => {
+    it("se a resposta do reembolso se perder, repete com a mesma chave e reconhece o que já foi devolvido", async () => {
       const { order, mpOrder } = await buyPaidTicket();
       const decide = await approveCancellation(order);
       const realFetch = globalThis.fetch;
@@ -655,8 +702,13 @@ describe("Pix pela API de Orders do Mercado Pago (API simulada, PostgreSQL real)
       });
       await expect(decide()).rejects.toMatchObject({ status: 502 });
       vi.stubGlobal("fetch", realFetch);
+      const [unconfirmed] = await prisma.refund.findMany({ where: { orderId: order.id } });
+      expect(unconfirmed.status).toBe(RefundStatus.PENDING);
 
       const { refund } = await decide();
+      expect(refund!.id).toBe(unconfirmed.id);
+      const keys = calls.filter((c) => c.path.endsWith("/refund")).map((c) => c.key);
+      expect(keys).toEqual([keys[0], keys[0]]);
       expect(refund!.status).toBe(RefundStatus.APPROVED);
       expect(refund!.providerRefundId).toBe(mpOrder.transactions.refunds![0].id);
       expect(mpOrder.transactions.refunds).toHaveLength(1);

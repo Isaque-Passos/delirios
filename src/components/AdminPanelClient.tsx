@@ -1459,6 +1459,33 @@ export function AdminPanelClient() {
                   <span className="badge badge-gold">{c.status}</span>
                 </div>
                 <p style={{ marginBottom: 0, fontSize: "13px", color: "var(--muted)" }}>Motivo do comprador: {c.reason}</p>
+                {c.status === "APPROVED" &&
+                  !c.refunds.some((r) => r.status === "APPROVED" || r.status === "PROCESSING") && (
+                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap", alignItems: "center" }}>
+                      <span style={{ fontSize: "13px" }}>O reembolso não foi confirmado.</span>
+                      <button
+                        type="button"
+                        className="btn btn-gold"
+                        style={{ minHeight: "38px" }}
+                        onClick={() =>
+                          runAction(
+                            () =>
+                              fetch(`/api/admin/cancellations/${c.id}/decide`, {
+                                method: "POST",
+                                headers: { "Content-Type": "application/json" },
+                                body: JSON.stringify({
+                                  decision: "APPROVE_WITH_REFUND",
+                                  adminDecisionNote: "Nova tentativa de reembolso pelo painel administrativo",
+                                }),
+                              }),
+                            "Reembolso enviado."
+                          )
+                        }
+                      >
+                        Tentar reembolso de novo
+                      </button>
+                    </div>
+                  )}
                 {c.status === "REQUESTED" && (
                   <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
                     <button

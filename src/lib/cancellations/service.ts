@@ -11,7 +11,7 @@ import {
 } from "@prisma/client";
 import { lockOrderRow, lockProductVariantRows, lockTicketLotRows, prisma, type DbTx } from "@/lib/db/prisma";
 import { recordAuditLog } from "@/lib/audit/audit";
-import { resolvePixPaymentGateway, type CreateRefundResult } from "@/lib/payments/provider";
+import { isAmbiguousGatewayFailure, resolvePixPaymentGateway, type CreateRefundResult } from "@/lib/payments/provider";
 
 export class CancellationDomainError extends Error {
   status: number;
@@ -313,7 +313,8 @@ function toRefundStatus(status: CreateRefundResult["status"]): RefundStatus {
 
 /**
  * Envia o reembolso ao provedor e aplica o resultado localmente.
- * - Falha na chamada ao provedor: marca o reembolso como FAILED (pode ser tentado de novo).
+ * - Recusa do provedor: marca o reembolso como FAILED (pode ser tentado de novo, com outra chave).
+ * - Timeout ou falha temporária: continua PENDING e a nova tentativa repete a mesma chave.
  * - Falha ao gravar os efeitos locais DEPOIS que o provedor aceitou: o reembolso NÃO é marcado
  *   como FAILED (o dinheiro já pode ter sido devolvido); fica PROCESSING com o ID do provedor para
  *   que `syncProcessingRefunds` conclua os efeitos (ingressos, pedido, solicitação).
@@ -343,7 +344,8 @@ export async function sendRefundToProviderAndApply(params: {
     const failedRefund = await prisma.refund.update({
       where: { id: params.refundId },
       data: {
-        status: RefundStatus.FAILED,
+        // Sem resposta, o dinheiro pode já ter sido devolvido: continua PENDING para repetir com a mesma chave
+        status: isAmbiguousGatewayFailure(err) ? RefundStatus.PENDING : RefundStatus.FAILED,
         errorMessage: message.slice(0, 400),
       },
     });
