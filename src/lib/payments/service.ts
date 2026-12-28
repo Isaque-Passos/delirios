@@ -596,10 +596,10 @@ export async function processMercadoPagoWebhook(params: {
     };
   }
 
-  // upsert: duas entregas simultâneas do mesmo aviso não podem falhar na chave única
-  const webhookRow = await prisma.webhookEvent.upsert({
-    where: eventKey,
-    create: {
+  // Duas entregas simultâneas do mesmo aviso não podem falhar na chave única. O upsert do Prisma
+  // com update vazio consulta antes de inserir e deixa essa brecha; ON CONFLICT DO NOTHING não.
+  await prisma.webhookEvent.createMany({
+    data: {
       provider,
       externalEventId,
       action,
@@ -609,8 +609,9 @@ export async function processMercadoPagoWebhook(params: {
       payloadJson: webhookSummary(params.payload, dataObj),
       status: WebhookStatus.RECEIVED,
     },
-    update: {},
+    skipDuplicates: true,
   });
+  const webhookRow = await prisma.webhookEvent.findUniqueOrThrow({ where: eventKey });
 
   const ignore = async (reason: string) => {
     await prisma.webhookEvent.update({

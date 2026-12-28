@@ -1,4 +1,21 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
+
+/** Escolhe data ("AAAA-MM-DD") e hora ("HH:mm") no calendário do formulário de evento. */
+async function pickDateTime(form: Locator, target: string) {
+  const [day, time] = target.split("T");
+  await form.locator('button[id*="ev-date"]').click();
+  const dialog = form.getByRole("dialog", { name: "Escolher data e hora" });
+  const targetDay = dialog.locator(`[data-day="${day}"]`);
+  for (let i = 0; i < 36 && !(await targetDay.isVisible()); i++) {
+    const shown = await dialog.locator("[data-day]").first().getAttribute("data-day");
+    await dialog.getByRole("button", { name: shown! < day ? "Próximo mês" : "Mês anterior" }).click();
+  }
+  await targetDay.click();
+  await dialog.getByLabel("Hora", { exact: true }).selectOption(time.slice(0, 2));
+  await dialog.getByLabel("Minuto").selectOption(time.slice(3));
+  await dialog.getByRole("button", { name: "Pronto" }).click();
+  await expect(dialog).toBeHidden();
+}
 
 test.describe("Atlética Delírio — Fluxos completos no navegador", () => {
   test("Identidade visual Delírio sem termos esportivos, navegação por teclado e rascunho da Calourada", async ({ page }) => {
@@ -222,7 +239,7 @@ test.describe("Atlética Delírio — Fluxos completos no navegador", () => {
     await page.click('[data-testid="edit-event-integracao-delirio-homologacao"]');
     const eventForm = page.locator('[data-testid="edit-event-form-integracao-delirio-homologacao"]');
     await expect(eventForm).toBeVisible();
-    await eventForm.locator('input[type="datetime-local"]').fill(targetInputDate);
+    await pickDateTime(eventForm, targetInputDate);
     await eventForm.locator('button[type="submit"]').click();
     await expect(page.locator(".alert-ok")).toContainText("Dados do evento atualizados");
 
@@ -245,6 +262,34 @@ test.describe("Atlética Delírio — Fluxos completos no navegador", () => {
     await expect(page.locator("body")).toContainText(expectedPriceText);
     await page.goto("/loja/moletom-homologacao-delirio");
     await expect(page.locator("body")).toContainText(expectedPriceText);
+  });
+
+  test("Painel Administrativo: novo evento usa a data e a hora escolhidas no calendário", async ({ page }, testInfo) => {
+    const title = `Festa do calendário ${testInfo.project.name}`;
+    await page.goto("/entrar");
+    await page.fill("#login-email", "admin@delirio.local");
+    await page.fill("#login-pass", "DelirioHomolog!2026");
+    await page.click('button[type="submit"]');
+    await page.waitForURL(/\/admin/);
+
+    const form = page.locator("form", { has: page.locator("#ev-title") });
+    await form.locator("#ev-title").fill(title);
+    await form.locator("#ev-desc").fill("Evento criado pelo teste do calendário.");
+    await pickDateTime(form, "2027-02-27T23:45");
+    await expect(form.locator("#ev-date")).toContainText("27/02/2027 23:45");
+
+    // Limpar deixa o campo vazio de novo (a data é opcional)
+    await form.locator("#ev-date").click();
+    await form.getByRole("button", { name: "Limpar" }).click();
+    await expect(form.locator("#ev-date")).toContainText("Escolher data");
+
+    await pickDateTime(form, "2027-02-27T23:45");
+    const [request] = await Promise.all([
+      page.waitForRequest((r) => r.url().endsWith("/api/admin/events") && r.method() === "POST"),
+      form.getByRole("button", { name: "Cadastrar evento" }).click(),
+    ]);
+    expect(request.postDataJSON().startsAt).toBe("2027-02-28T02:45:00.000Z");
+    await expect(page.locator(".alert-ok")).toContainText("Evento cadastrado");
   });
 });
 

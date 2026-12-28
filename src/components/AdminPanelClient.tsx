@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { formatCentsBRL, formatDateTimeBR } from "@/lib/format";
+import { DateTimePicker } from "@/components/DateTimePicker";
 import { PaymentStatusCard } from "@/components/PaymentStatusCard";
 
 interface DashboardData {
@@ -417,7 +418,7 @@ export function AdminPanelClient() {
                         description: evDesc,
                         venueName: evVenue || null,
                         venueAddress: evAddress || null,
-                        startsAt: evDate ? new Date(evDate).toISOString() : null,
+                        startsAt: fromSaoPauloLocalInput(evDate),
                         totalCapacity: Number(evCap) || 100,
                         status: evStatus,
                         salesOpen: evStatus === "PUBLISHED",
@@ -457,7 +458,7 @@ export function AdminPanelClient() {
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                 <div className="field">
                   <label htmlFor="ev-date">Data e hora (opcional)</label>
-                  <input id="ev-date" type="datetime-local" value={evDate} onChange={(e) => setEvDate(e.target.value)} />
+                  <DateTimePicker id="ev-date" value={evDate} onChange={setEvDate} />
                 </div>
                 <div className="field">
                   <label htmlFor="ev-status">Status</label>
@@ -663,11 +664,10 @@ export function AdminPanelClient() {
                       </div>
                       <div className="field">
                         <label htmlFor={`edit-ev-date-${ev.id}`}>Data e hora (America/Sao_Paulo)</label>
-                        <input
+                        <DateTimePicker
                           id={`edit-ev-date-${ev.id}`}
-                          type="datetime-local"
                           value={editEvForm.startsAt}
-                          onChange={(e) => setEditEvForm((p) => ({ ...p, startsAt: e.target.value }))}
+                          onChange={(startsAt) => setEditEvForm((p) => ({ ...p, startsAt }))}
                         />
                       </div>
                       <div className="field">
