@@ -33,6 +33,31 @@ async function waitFor<T>(read: () => Promise<T>, done: (value: T) => boolean): 
   return value;
 }
 
+/** Mostra só status, códigos de erro e contagem: a resposta traz dados de outras orders. */
+async function describeSearch(reference: string) {
+  const day = 86_400_000;
+  const dates = {
+    begin_date: new Date(Date.now() - 2 * day).toISOString(),
+    end_date: new Date(Date.now() + day).toISOString(),
+  };
+  for (const path of ["/v1/orders", "/v1/orders/search"]) {
+    for (const params of [{ external_reference: reference, ...dates }, { external_reference: reference }, dates]) {
+      const response = await fetch(`https://api.mercadopago.com${path}?${new URLSearchParams(params)}`, {
+        headers: { Authorization: `Bearer ${process.env.MP_ACCESS_TOKEN}` },
+        signal: AbortSignal.timeout(10_000),
+      });
+      const body = await response.json().catch(() => ({}));
+      const list = Array.isArray(body.data) ? body.data : null;
+      const codes = Array.isArray(body.errors) ? body.errors.map((e: { code?: string }) => e.code) : [];
+      const hit = list?.some((order: { external_reference?: string }) => order.external_reference === reference);
+      console.log(
+        `  ${path} [${Object.keys(params)}]: HTTP ${response.status}, campos ${Object.keys(body)}, ` +
+          `${list?.length ?? "-"} orders, achou=${Boolean(hit)} ${codes}`
+      );
+    }
+  }
+}
+
 async function testApi() {
   const gateway = resolvePixPaymentGateway();
   const run = `homolog-${crypto.randomUUID()}`;
@@ -62,12 +87,14 @@ async function testApi() {
   check(fetched.externalReference === pendingInput.orderId, "referência confere");
   check(Boolean(fetched.receivingAccountId), `conta recebedora: MP_RECEIVING_ACCOUNT_ID=${fetched.receivingAccountId}`);
 
-  const found = await gateway.findPaymentByExternalReference!(pendingInput.orderId);
-  console.log(
-    found?.providerOrderId === pending.providerOrderId
-      ? "ok  busca pela referência encontra a order"
-      : "aviso: a busca pela referência não encontrou a order (pode haver atraso de indexação)"
-  );
+  const search = async () => gateway.findPaymentByExternalReference!(pendingInput.orderId);
+  const found = await waitFor(search, Boolean);
+  if (found?.providerOrderId === pending.providerOrderId) {
+    console.log("ok  busca pela referência encontra a order");
+  } else {
+    console.log("aviso: a busca pela referência não encontrou a order");
+    await describeSearch(pendingInput.orderId);
+  }
 
   await gateway.cancelPayment!(pending);
   const canceled = await waitFor(

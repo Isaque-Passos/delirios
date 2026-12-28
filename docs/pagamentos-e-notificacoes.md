@@ -42,23 +42,26 @@ Contestação (`charged_back`) não cancela ingressos sozinha: trate no painel d
 
 ### Homologação isolada com o Mercado Pago
 
-Use um projeto separado na Vercel, com banco, segredos e webhook próprios. Os previews do projeto de produção não servem: a proteção de acesso da Vercel barra o webhook.
+A homologação roda no **Preview** do projeto `delirio` na Vercel, com variáveis restritas à branch testada. O banco é outro projeto do Supabase (`delirio-homologacao`), e os e-mails só são registrados no banco.
 
-1. **Banco:** crie outro projeto no Supabase. Nunca use a `DATABASE_URL` de produção.
-2. **Vercel:** importe este repositório de novo como outro projeto (ex.: `delirio-homologacao`) e preencha as variáveis de [`.env.homologacao.example`](../.env.homologacao.example) em Production. Para testar antes do merge, escolha a branch do PR em Settings > Environments > Production > Branch Tracking. O deploy cria as tabelas.
-3. **Credenciais:** em [Suas integrações](https://www.mercadopago.com.br/developers/panel/app), abra a aplicação e copie o Access Token de **teste** para `MP_ACCESS_TOKEN`, com `MP_CREDENTIALS=test`.
-4. **Webhook:** na aplicação, em Webhooks, aba de **teste**, cadastre `https://ENDEREÇO-DA-HOMOLOGAÇÃO/api/payments/webhook/mercadopago`, marque **Order (Mercado Pago)** e salve. Copie a assinatura secreta para `MP_WEBHOOK_SECRET`.
-5. Faça um novo deploy e confira o quadro "Pix pelo Mercado Pago" em Admin > Configurações. Ele mostra o valor de `MP_RECEIVING_ACCOUNT_ID`.
-6. Entre com o administrador criado por `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` e cadastre um evento de teste. Não rode `db:seed:dev` em um endereço público, porque as senhas dele estão neste repositório.
+1. **Variáveis:** em Settings > Environment Variables, escolha Preview e a branch, e preencha as de [`.env.homologacao.example`](../.env.homologacao.example). `MP_ACCESS_TOKEN` é o Access Token de **teste**. Nunca use a `DATABASE_URL` nem o `AUTH_SECRET` de produção.
+2. **Endereço estável:** use o da branch, no formato `https://delirio-git-NOME-DA-BRANCH-maple-help.vercel.app`, e não o de um deploy específico, que muda a cada build. É o valor de `APP_BASE_URL`.
+3. **Acesso do Mercado Pago:** os Previews são protegidos por login da Vercel. Em Settings > Deployment Protection, crie um segredo em **Protection Bypass for Automation**. Ele libera qualquer Preview do projeto: não publique e revogue depois da homologação.
+4. **Webhook:** em [Suas integrações](https://www.mercadopago.com.br/developers/panel/app), abra a aplicação e, em Webhooks, na aba de **teste**, cadastre o endereço abaixo, marque **Order (Mercado Pago)** e salve. Copie a assinatura secreta para `MP_WEBHOOK_SECRET`, no Preview da branch.
+   ```
+   https://ENDEREÇO-DA-BRANCH/api/payments/webhook/mercadopago?x-vercel-protection-bypass=SEGREDO
+   ```
+5. **Administrador:** defina `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` no Preview da branch. Não rode `db:seed:dev` em um endereço público, porque as senhas dele estão neste repositório.
+6. Faça um novo deploy da branch: variáveis novas só valem em deploys novos. O build cria as tabelas. Depois, entre no painel, confira o quadro "Pix pelo Mercado Pago" e cadastre um evento de teste.
 
-Teste direto na API, sem banco nem site, no seu computador:
+**Teste automático da API real:** com `MP_HOMOLOG_ON_BUILD=true` no Preview da branch, o build executa `scripts/homolog-mercadopago.ts` e mostra o resultado no log, sem o token sair da Vercel. Ele cria, repete, busca, cancela, aprova e reembolsa orders de teste e confere pedido, ingresso e estoque no banco de homologação. Para rodar no computador:
 
 ```sh
-cp .env.homologacao.example .env.homologacao   # preencha as variáveis do Mercado Pago
+cp .env.homologacao.example .env.homologacao   # preencha
 npx tsx --env-file=.env.homologacao scripts/homolog-mercadopago.ts
 ```
 
-O script cria, repete, consulta, busca, cancela, aprova e reembolsa orders de teste, e se recusa a rodar com credenciais de produção.
+O script se recusa a rodar com `APP_ENV=production` ou credenciais declaradas como de produção.
 
 Roteiro no site de homologação:
 
@@ -86,6 +89,13 @@ Recusa e pagamento tardio são cobertos pelos testes automatizados.
 6. Só para abrir as vendas: `RECEIVING_ACCOUNT_READY=true` e `SALES_ENABLED=true` na Vercel, novo deploy, e a opção de vendas no painel.
 
 Sem qualquer uma das variáveis do passo 4, o checkout de produção fica fechado.
+
+### Reversão
+
+- **Parar de vender:** desmarque as vendas no painel, ou defina `SALES_ENABLED=false` e faça um novo deploy. Mantenha `PAYMENT_MODE=mercadopago` e as variáveis `MP_*`: pagamentos em aberto, webhooks e reembolsos continuam funcionando.
+- **Não volte o código para a API de Payments depois da primeira cobrança real.** A versão antiga procura as cobranças pelo ID de pagamento e não consegue consultar, cancelar nem reembolsar uma order. Prefira corrigir para a frente.
+- **Se voltar o código for inevitável:** pare as vendas e espere as reservas vencerem (15 minutos) e as cobranças pendentes expirarem no Mercado Pago (30 minutos). Pagamentos já feitos continuam pagos no site; estornos deles passam a ser feitos no painel do Mercado Pago.
+- **Banco:** não desfaça a migration. A coluna é opcional, a versão antiga a ignora, e apagá-la perderia a ligação com as orders.
 
 ---
 
