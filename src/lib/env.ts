@@ -1,5 +1,7 @@
 export type AppEnvironment = "development" | "homologation" | "production";
 export type PaymentMode = "homologation" | "mercadopago";
+/** De qual ambiente do Mercado Pago são as credenciais configuradas. */
+export type MpCredentials = "test" | "production" | "";
 export type EmailMode = "outbox" | "smtp" | "resend";
 
 /** Segredos que aparecem no repositório e, portanto, são públicos. */
@@ -57,7 +59,16 @@ export function getEnv() {
   const isProduction = appEnv === "production";
   const mpAccessToken = (process.env.MP_ACCESS_TOKEN ?? "").trim();
   const mpWebhookSecret = (process.env.MP_WEBHOOK_SECRET ?? "").trim();
-  const mpUsesTestToken = mpAccessToken.startsWith("TEST-");
+  const mpReceivingAccountId = (process.env.MP_RECEIVING_ACCOUNT_ID ?? "").trim();
+  // As credenciais de teste da API de Orders também começam com APP_USR, então o token sozinho não
+  // diz de qual ambiente ele é: quem configura declara em MP_CREDENTIALS.
+  const mpCredentials: MpCredentials =
+    process.env.MP_CREDENTIALS === "test" || process.env.MP_CREDENTIALS === "production"
+      ? process.env.MP_CREDENTIALS
+      : "";
+  const mpCredentialsMatchEnv =
+    mpCredentials === (isProduction ? "production" : "test") &&
+    !(isProduction && mpAccessToken.startsWith("TEST-"));
 
   return {
     appEnv,
@@ -69,14 +80,17 @@ export function getEnv() {
     paymentMode,
     mpAccessToken,
     mpWebhookSecret,
-    mpReceivingAccountId: (process.env.MP_RECEIVING_ACCOUNT_ID ?? "").trim(),
-    mpUsesTestToken,
-    // Sem a chave do webhook o cliente pagaria e o aviso seria recusado; com token de teste em
-    // produção, ingressos sairiam sem dinheiro de verdade. Nos dois casos o checkout fica fechado.
+    mpReceivingAccountId,
+    mpCredentials,
+    mpCredentialsMatchEnv,
+    // Sem a chave do webhook o cliente pagaria e o aviso seria recusado; com credenciais de teste em
+    // produção, ingressos sairiam sem dinheiro de verdade; sem a conta configurada, não dá para
+    // conferir quem recebeu. Em todos os casos o checkout fica fechado.
     mercadoPagoReady:
       paymentMode === "mercadopago" &&
       Boolean(mpAccessToken && mpWebhookSecret) &&
-      !(isProduction && mpUsesTestToken),
+      mpCredentialsMatchEnv &&
+      (!isProduction || Boolean(mpReceivingAccountId)),
     reservationTtlMinutes: readInt(process.env.RESERVATION_TTL_MINUTES, 15),
     emailMode,
     emailFrom: process.env.EMAIL_FROM ?? "Atlética Delírio <nao-responda@exemplo.invalid>",

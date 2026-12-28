@@ -948,10 +948,10 @@ describe("Atlética Delírio — Regras de negócio, concorrência e segurança 
           expiresAt: new Date(Date.now() + 600_000),
         };
       },
-      async fetchPayment(providerPaymentId) {
+      async fetchPayment({ providerPaymentId }) {
         return {
           provider: PaymentProvider.HOMOLOGATION_MOCK,
-          providerPaymentId,
+          providerPaymentId: providerPaymentId!,
           receivingAccountId: "HOMOLOG_ACCOUNT",
           externalReference: providerCharges[0]?.orderId ?? null,
           currency: "BRL",
@@ -1040,10 +1040,10 @@ describe("Atlética Delírio — Regras de negócio, concorrência e segurança 
           expiresAt: input.expiresAt,
         };
       },
-      async fetchPayment(providerPaymentId) {
+      async fetchPayment({ providerPaymentId }) {
         return {
           provider: PaymentProvider.HOMOLOGATION_MOCK,
-          providerPaymentId,
+          providerPaymentId: providerPaymentId!,
           receivingAccountId: "HOMOLOG_ACCOUNT",
           externalReference: null,
           currency: "BRL",
