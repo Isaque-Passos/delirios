@@ -54,7 +54,15 @@ A homologação roda no **Preview** do projeto `delirio` na Vercel, com variáve
 5. **Administrador:** defina `SEED_ADMIN_EMAIL` e `SEED_ADMIN_PASSWORD` no Preview da branch. Não rode `db:seed:dev` em um endereço público, porque as senhas dele estão neste repositório.
 6. Faça um novo deploy da branch: variáveis novas só valem em deploys novos. O build cria as tabelas. Depois, entre no painel, confira o quadro "Pix pelo Mercado Pago" e cadastre um evento de teste.
 
-**Teste automático da API real:** com `MP_HOMOLOG_ON_BUILD=true` no Preview da branch, o build executa `scripts/homolog-mercadopago.ts` e mostra o resultado no log, sem o token sair da Vercel. Ele cria, repete, busca, cancela, aprova e reembolsa orders de teste e confere pedido, ingresso e estoque no banco de homologação. Para rodar no computador:
+**Teste automático da API real:** com `MP_HOMOLOG_ON_BUILD=true` no Preview da branch, o build executa `scripts/homolog-mercadopago.ts` e mostra o resultado no log, sem o token sair da Vercel. Ele cria, repete, busca, cancela, aprova e reembolsa orders de teste e confere pedido, ingresso e estoque no banco de homologação.
+
+Limites do ambiente de teste, vistos em 28/12/2026:
+
+- O QR Code de teste não pode ser pago em um banco. A aprovação vem do primeiro nome `APRO`.
+- A order nova leva alguns segundos para aparecer na busca por referência. Se a resposta da criação se perder nesse intervalo, repetir com a mesma chave devolve a mesma order.
+- Recusa e pagamento tardio não foram provocados neste ambiente: só os testes automatizados, com a API simulada, cobrem esses casos.
+
+Para rodar no computador:
 
 ```sh
 cp .env.homologacao.example .env.homologacao   # preencha
@@ -71,8 +79,6 @@ Roteiro no site de homologação:
 | Aviso repetido | Em Webhooks, usar Simular com o ID da order (`ORD...`) | Continua um ingresso |
 | Expiração e cancelamento | Comprar com outro nome e esperar a reserva vencer | Pedido expirado, order cancelada, vaga devolvida |
 | Reembolso | Pedir o cancelamento da compra aprovada e aprovar no painel | Order `refunded`, ingresso reembolsado |
-
-Recusa e pagamento tardio são cobertos pelos testes automatizados.
 
 ### Como ativar em produção
 
